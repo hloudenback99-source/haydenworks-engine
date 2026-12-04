@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaydenWorks Engine</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #0b1220; color: #eef2f7; }
+  main { max-width: 430px; margin: 0 auto; padding: 28px 18px 48px; }
+  main.wide { max-width: 1060px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #9fb0c3; font-size: 14px; margin: 0 0 24px; }
+  .card { background: #131e33; border: 1px solid #24344f; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: #9fb0c3; margin: 12px 0 6px; }
+  .pw { display: flex; gap: 8px; }
+  input { flex: 1; width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #2c3f5e; background: #0e1729; color: #eef2f7; font-size: 15px; }
+  button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 14px; font-size: 15px; }
+  .primary { background: #2f7cf6; color: #fff; width: 100%; margin-top: 16px; }
+  .ghost { background: transparent; color: #9fb0c3; border: 1px solid #2c3f5e; font-size: 13px; padding: 8px 10px; }
+  .note { font-size: 13px; color: #9fb0c3; line-height: 1.5; }
+  .hidden { display: none; }
+  .links { display: flex; gap: 14px; margin-top: 12px; font-size: 13px; }
+  .links a { color: #7db1ff; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 12px 4px; border-bottom: 1px solid #22314d; font-size: 15px; }
+  .row:last-child { border-bottom: 0; }
+  .row.tap { cursor: pointer; }
+  .tag { font-size: 12px; color: #f2b544; white-space: nowrap; }
+  .tag.live { color: #43d17c; }
+
+  /* Map screen */
+  .map-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .map-head h1 { margin-bottom: 2px; }
+  .fresh { font-size: 12px; color: #9fb0c3; text-align: right; line-height: 1.6; }
+  .fresh .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #43d17c; margin-right: 5px; vertical-align: 1px; }
+  .fresh.stale .dot { background: #f2b544; }
+  #map-wrap { position: relative; width: 100%; height: min(68vh, 620px); min-height: 380px; margin-top: 14px; }
+  #wires { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #wires line { stroke: #33507e; stroke-width: 2; }
+  #wires line.wire-active { stroke: #f2b544; stroke-width: 2.5; filter: drop-shadow(0 0 5px rgba(242,181,68,.85)); }
+  #wires line.wire-dim { stroke: #263550; opacity: .45; }
+  #wires text { fill: #9fb0c3; font-size: 11px; }
+  .leg { position: absolute; width: 158px; transform: translate(-50%, -50%); background: #131e33; border: 1px solid #2c3f5e; border-radius: 12px; padding: 10px 12px; z-index: 2; }
+  .leg h3 { margin: 0 24px 3px 0; font-size: 14px; line-height: 1.3; }
+  .leg .sum { font-size: 12px; color: #9fb0c3; line-height: 1.45; margin: 0; }
+  .leg .lnote { font-size: 12px; color: #cfe0f4; line-height: 1.45; margin: 7px 0 0; }
+  .leg .age { font-size: 11px; color: #7186a3; margin: 7px 0 0; }
+  .leg .marker { position: absolute; top: 8px; right: 10px; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; display: none; }
+  .leg.st-queued { outline: 1px solid #5b7ca6; outline-offset: 3px; animation: breathe 3.6s ease-in-out infinite; }
+  .leg.st-active { border-color: #f2b544; box-shadow: 0 0 18px rgba(242,181,68,.55), 0 0 46px rgba(242,181,68,.22); animation: breathe 2.8s ease-in-out infinite; }
+  .leg.st-finished .marker { display: block; background: #43d17c; color: #0b1220; }
+  .leg.st-bugged .marker { display: block; background: #f0564f; color: #fff; }
+  .leg.st-stuck .marker { display: block; background: #f59e0b; color: #0b1220; }
+  .leg.st-paused .marker { display: block; background: #56c8f5; color: #0b1220; }
+  .leg.st-stopped { opacity: .55; filter: grayscale(.5); }
+  @keyframes breathe { 0%,100% { transform: translate(-50%,-50%) scale(1); } 50% { transform: translate(-50%,-50%) scale(1.02); } }
+  .pulse-finished { animation: pulseSuccess 1.6s ease-out 1; }
+  .pulse-bugged { animation: pulseAlert 1.6s ease-out 2; }
+  .pulse-stuck { animation: pulseWarn 2.4s ease-in-out 2; }
+  .pulse-stopped { animation: pulseGrey 1.4s ease-out 1; }
+  .pulse-paused { animation: pulseCool 1.8s ease-out 1; }
+  @keyframes pulseSuccess { 0% { box-shadow: 0 0 0 rgba(67,209,124,0); } 30% { box-shadow: 0 0 34px rgba(67,209,124,.95), 0 0 70px rgba(67,209,124,.4); } 100% { box-shadow: 0 0 0 rgba(67,209,124,0); } }
+  @keyframes pulseAlert { 0% { box-shadow: 0 0 0 rgba(240,86,79,0); } 30% { box-shadow: 0 0 34px rgba(240,86,79,.95), 0 0 70px rgba(240,86,79,.4); } 100% { box-shadow: 0 0 0 rgba(240,86,79,0); } }
+  @keyframes pulseWarn { 0% { box-shadow: 0 0 0 rgba(245,158,11,0); } 35% { box-shadow: 0 0 40px rgba(245,158,11,.95), 0 0 84px rgba(245,158,11,.45); } 100% { box-shadow: 0 0 0 rgba(245,158,11,0); } }
+  @keyframes pulseGrey { 0% { box-shadow: 0 0 0 rgba(150,160,175,0); } 35% { box-shadow: 0 0 26px rgba(150,160,175,.8); } 100% { box-shadow: 0 0 0 rgba(150,160,175,0); } }
+  @keyframes pulseCool { 0% { box-shadow: 0 0 0 rgba(86,200,245,0); } 30% { box-shadow: 0 0 32px rgba(86,200,245,.9), 0 0 66px rgba(86,200,245,.4); } 100% { box-shadow: 0 0 0 rgba(86,200,245,0); } }
+  .particle { position: absolute; width: 6px; height: 6px; border-radius: 50%; pointer-events: none; z-index: 3; animation: burst 1.15s ease-out forwards; }
+  @keyframes burst { 0% { transform: translate(0,0) scale(1); opacity: 1; } 100% { transform: translate(var(--dx), var(--dy)) scale(.3); opacity: 0; } }
+  .map-actions { display: flex; gap: 10px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main id="main">
+  <div id="brand">
+    <h1>HaydenWorks Engine</h1>
+    <p class="sub">Your engine, working for you. Watch it here.</p>
+  </div>
+
+  <!-- Sign in -->
+  <section id="screen-login" class="card">
+    <strong>Sign in</strong>
+    <label for="login-email">Email</label>
+    <input id="login-email" type="email" autocomplete="username">
+    <label for="login-password">Password</label>
+    <div class="pw">
+      <input id="login-password" type="password" autocomplete="current-password">
+      <button class="ghost" type="button" data-toggle="login-password">Show</button>
+    </div>
+    <button class="primary" id="login-submit" type="button">Sign in</button>
+    <p class="note" id="login-msg"></p>
+    <div class="links">
+      <a href="#" id="go-forgot">Forgot password</a>
+    </div>
+  </section>
+
+  <!-- Forgot password -->
+  <section id="screen-forgot" class="card hidden">
+    <strong>Reset your password</strong>
+    <p class="note">Enter your email and we will send you a link to set a new password.</p>
+    <label for="forgot-email">Email</label>
+    <input id="forgot-email" type="email" autocomplete="username">
+    <button class="primary" id="forgot-submit" type="button">Send reset link</button>
+    <p class="note" id="forgot-msg"></p>
+    <div class="links"><a href="#" id="back-login-1">Back to sign in</a></div>
+  </section>
+
+  <!-- Set new password (reset / invitation landing) -->
+  <section id="screen-setpw" class="card hidden">
+    <strong>Set a new password</strong>
+    <label for="setpw-password">New password</label>
+    <div class="pw">
+      <input id="setpw-password" type="password" autocomplete="new-password">
+      <button class="ghost" type="button" data-toggle="setpw-password">Show</button>
+    </div>
+    <label for="setpw-password2">Confirm new password</label>
+    <div class="pw">
+      <input id="setpw-password2" type="password" autocomplete="new-password">
+      <button class="ghost" type="button" data-toggle="setpw-password2">Show</button>
+    </div>
+    <button class="primary" id="setpw-submit" type="button">Save password</button>
+    <p class="note" id="setpw-msg"></p>
+    <div class="links"><a href="#" id="back-login-2">Back to sign in</a></div>
+  </section>
+
+  <!-- Engine picker (shown only when this sign-in has more than one engine) -->
+  <section id="screen-picker" class="card hidden">
+    <strong>Choose your engine</strong>
+    <div id="picker-rows"></div>
+    <button class="ghost" id="picker-signout" type="button" style="margin-top:14px">Sign out</button>
+  </section>
+
+  <!-- Honest empty state (no engine on this sign-in yet) -->
+  <section id="screen-empty" class="card hidden">
+    <strong>Your engine is not set up yet</strong>
+    <p class="note">There is nothing to show here yet. When your engine is ready, this is where you will watch it work. If you were expecting it sooner, reach out to the HaydenWorks team and we will check on it for you.</p>
+    <button class="ghost" id="empty-signout" type="button" style="margin-top:6px">Sign out</button>
+  </section>
+
+  <!-- Map -->
+  <section id="screen-map" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1 id="map-title">Your AI Engine</h1>
+        <p class="note" id="map-status" style="margin:2px 0 0"></p>
+      </div>
+      <div class="fresh" id="map-fresh"><span class="dot"></span><span id="map-fresh-text">Loading...</span></div>
+    </div>
+    <div id="map-wrap">
+      <svg id="wires" viewBox="0 0 1000 620" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div id="nodes"></div>
+    </div>
+    <div class="map-actions">
+      <button class="ghost hidden" id="map-back" type="button">All engines</button>
+      <button class="ghost" id="map-signout" type="button">Sign out</button>
+    </div>
+  </section>
+</main>
+
+<script>
+  var AUTH_BASE = "https://fafowzslfscgtahqokpu.supabase.co";
+  var API = AUTH_BASE + "/functions/v1/engine";
+  // Public publishable key, the same key the other HaydenWorks shells ship.
+  // Public by design, not a secret. Sign-in runs against the shared account
+  // system; the engine service checks access on every call.
+  var PUBLISHABLE_KEY = "sb_publishable_PNEFTDNzwf0b5Waecour_w_GMhFV12t";
+  var SESSION_KEY = "engine-session";
+  var POLL_MS = 30000;
+  var NOTABLE = { finished: 1, bugged: 1, stuck: 1, stopped: 1, paused: 1 };
+  var PULSE_CLASS = { finished: "pulse-finished", bugged: "pulse-bugged", stuck: "pulse-stuck", stopped: "pulse-stopped", paused: "pulse-paused" };
+  var PULSE_COLOR = { finished: "#43d17c", bugged: "#f0564f", stuck: "#f59e0b", stopped: "#96a0af", paused: "#56c8f5" };
+  var MARKER = { finished: "✓", bugged: "!", stuck: "…", paused: "Ⅱ" };
+
+  var session = null;
+  var enginesCache = [];
+  var currentEngineCode = null;
+  var lastMap = null;          // last good map payload; kept on errors
+  var prevStates = null;       // leg_key -> state name, for transition diffs
+  var pollTimer = null;
+  var refreshing = false;
+
+  function $(id) { return document.getElementById(id); }
+  function saveSession(s) { try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch (e) {} }
+  function loadSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
+  function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
+
+  function show(id) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map"].forEach(function (s) {
+      $(s).classList.toggle("hidden", s !== id);
+    });
+    $("main").classList.toggle("wide", id === "screen-map");
+    $("brand").classList.toggle("hidden", id === "screen-map");
+  }
+
+  function authFetch(path, method, body, token) {
+    var headers = { "apikey": PUBLISHABLE_KEY, "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = "Bearer " + token;
+    return fetch(AUTH_BASE + "/auth/v1" + path, {
+      method: method,
+      headers: headers,
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }, function () { return { ok: r.ok, status: r.status, body: {} }; });
+    });
+  }
+
+  function engineFetch(path, token) {
+    return fetch(API + path, {
+      headers: { "apikey": PUBLISHABLE_KEY, "Authorization": "Bearer " + token }
+    }).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }, function () { return { ok: r.ok, status: r.status, body: {} }; });
+    });
+  }
+
+  function refreshSession() {
+    if (!session || !session.refresh_token) return Promise.resolve(false);
+    return authFetch("/token?grant_type=refresh_token", "POST", { refresh_token: session.refresh_token }).then(function (res) {
+      if (res.ok && res.body && res.body.access_token) {
+        session = res.body;
+        saveSession(session);
+        return true;
+      }
+      return false;
+    }).catch(function () { return false; });
+  }
+
+  // Engine call with one token refresh retry on 401, per the endpoint contract.
+  function engineCall(path) {
+    return engineFetch(path, session.access_token).then(function (res) {
+      if (res.status === 401 && res.body && res.body.error !== "not_signed_in") {
+        return refreshSession().then(function (ok) {
+          if (!ok) return res;
+          return engineFetch(path, session.access_token);
+        });
+      }
+      return res;
+    });
+  }
+
+  function signOut() {
+    stopPolling();
+    session = null;
+    lastMap = null;
+    prevStates = null;
+    currentEngineCode = null;
+    clearSession();
+    $("login-msg").textContent = "";
+    show("screen-login");
+  }
+
+  function enterApp() {
+    engineCall("/index").then(function (res) {
+      if (!res.ok) {
+        if (res.status === 401) { signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; }
+        else if (res.status === 501) { show("screen-empty"); }
+        else { $("login-msg").textContent = "Signed in, but your engine could not be reached. Try again shortly."; show("screen-login"); }
+        return;
+      }
+      enginesCache = (res.body && res.body.engines) || [];
+      if (enginesCache.length === 0) { show("screen-empty"); return; }
+      if (enginesCache.length === 1) { openMap(enginesCache[0].engine_code); return; }
+      renderPicker();
+      show("screen-picker");
+    }).catch(function () {
+      $("login-msg").textContent = "Your engine could not be reached right now. Try again shortly.";
+      show("screen-login");
+    });
+  }
+
+  function renderPicker() {
+    var rows = $("picker-rows");
+    rows.innerHTML = "";
+    enginesCache.forEach(function (e) {
+      var row = document.createElement("div");
+      row.className = "row tap";
+      var name = document.createElement("span");
+      name.textContent = e.display_name || "Your AI Engine";
+      var tag = document.createElement("span");
+      tag.className = "tag" + (e.status === "live" ? " live" : "");
+      tag.textContent = e.status === "live" ? "Live" : (e.status === "building" ? "Being built" : e.status);
+      row.appendChild(name);
+      row.appendChild(tag);
+      row.addEventListener("click", function () { openMap(e.engine_code); });
+      rows.appendChild(row);
+    });
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function openMap(engineCode) {
+    currentEngineCode = engineCode;
+    lastMap = null;
+    prevStates = null;
+    show("screen-map");
+    $("map-back").classList.toggle("hidden", enginesCache.length < 2);
+    setFresh("Loading...", false);
+    loadMap(true);
+    stopPolling();
+    pollTimer = setInterval(function () { loadMap(false); }, POLL_MS);
+  }
+
+  function setFresh(text, stale) {
+    $("map-fresh-text").textContent = text;
+    $("map-fresh").classList.toggle("stale", !!stale);
+  }
+
+  function loadMap(first) {
+    if (!currentEngineCode || refreshing) return;
+    refreshing = true;
+    engineCall("/" + encodeURIComponent(currentEngineCode) + "/map").then(function (res) {
+      refreshing = false;
+      if (res.ok) { renderMap(res.body, first); return; }
+      if (res.status === 401) { stopPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (res.status === 404 || res.status === 501) { stopPolling(); show("screen-empty"); return; }
+      // 429 / 500 / anything else: keep the last good map and say so honestly.
+      if (lastMap) setFresh("Polling · showing the last update from " + fmtTime(lastMap.generated_at) + ", retrying", true);
+      else setFresh("Could not load. Retrying...", true);
+    }).catch(function () {
+      refreshing = false;
+      if (lastMap) setFresh("Polling · showing the last update from " + fmtTime(lastMap.generated_at) + ", retrying", true);
+      else setFresh("Could not load. Retrying...", true);
+    });
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  }
+
+  function ageText(iso) {
+    if (!iso) return "";
+    var then = new Date(iso).getTime();
+    if (isNaN(then)) return "";
+    var secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+    if (secs < 60) return "just now";
+    var mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + (mins === 1 ? " min ago" : " mins ago");
+    var hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + (hrs === 1 ? " hr ago" : " hrs ago");
+    var days = Math.floor(hrs / 24);
+    return days + (days === 1 ? " day ago" : " days ago");
+  }
+
+  // Positions: saved layout wins (fractions of the map area, keyed by leg
+  // key); otherwise a serpentine journey path in sort order.
+  function layoutFor(map) {
+    var legs = map.legs || [];
+    var saved = (map.engine && map.engine.map_layout) || null;
+    var pos = {};
+    var missing = [];
+    legs.forEach(function (leg) {
+      var p = saved && saved[leg.leg_key];
+      if (p && typeof p.x === "number" && typeof p.y === "number") pos[leg.leg_key] = { x: p.x, y: p.y };
+      else missing.push(leg.leg_key);
+    });
+    if (missing.length) {
+      var auto = autoLayout(legs.map(function (l) { return l.leg_key; }));
+      missing.forEach(function (k) { pos[k] = auto[k]; });
+    }
+    return pos;
+  }
+
+  function autoLayout(keys) {
+    var pos = {};
+    var n = keys.length;
+    if (!n) return pos;
+    var cols = n <= 3 ? n : (n <= 8 ? 4 : 5);
+    var rows = Math.ceil(n / cols);
+    keys.forEach(function (key, i) {
+      var row = Math.floor(i / cols);
+      var col = i % cols;
+      if (row % 2 === 1) col = cols - 1 - col; // serpentine
+      var x = cols === 1 ? 0.5 : 0.12 + (0.76 * col) / (cols - 1 || 1);
+      var y = rows === 1 ? 0.5 : 0.16 + (0.68 * row) / (rows - 1 || 1);
+      pos[key] = { x: x, y: y };
+    });
+    return pos;
+  }
+
+  function burst(node, state) {
+    var color = PULSE_COLOR[state] || "#f2b544";
+    for (var i = 0; i < 12; i++) {
+      var p = document.createElement("span");
+      p.className = "particle";
+      p.style.background = color;
+      var ang = (Math.PI * 2 * i) / 12 + Math.random() * 0.4;
+      var dist = 46 + Math.random() * 42;
+      p.style.setProperty("--dx", Math.round(Math.cos(ang) * dist) + "px");
+      p.style.setProperty("--dy", Math.round(Math.sin(ang) * dist) + "px");
+      p.style.left = "50%";
+      p.style.top = "40%";
+      node.appendChild(p);
+      (function (el) { setTimeout(function () { el.remove(); }, 1300); })(p);
+    }
+  }
+
+  function pulse(node, state) {
+    var cls = PULSE_CLASS[state];
+    if (!cls) return;
+    node.classList.remove(cls);
+    void node.offsetWidth; // restart the animation
+    node.classList.add(cls);
+    if (state !== "stopped") burst(node, state); // stopped is a single grey pulse, no burst
+    setTimeout(function () { node.classList.remove(cls); }, 5200);
+  }
+
+  function renderMap(map, first) {
+    lastMap = map;
+    var engine = map.engine || {};
+    $("map-title").textContent = engine.display_name || "Your AI Engine";
+    $("map-status").textContent = engine.status === "building" ? "Your engine is being built. Its parts will appear here as they come online." :
+      engine.status === "paused" ? "Your engine is paused right now." : "";
+    setFresh("Polling · Updated " + fmtTime(map.generated_at), false);
+
+    var legs = map.legs || [];
+    var pos = layoutFor(map);
+    var stateOf = {};
+    legs.forEach(function (leg) { stateOf[leg.leg_key] = leg.state ? leg.state.state : "idle"; });
+
+    // Wires
+    var svg = $("wires");
+    var NS = "http://www.w3.org/2000/svg";
+    svg.innerHTML = "";
+    (map.connections || []).forEach(function (c) {
+      var a = pos[c.from_leg_key], b = pos[c.to_leg_key];
+      if (!a || !b) return;
+      var line = document.createElementNS(NS, "line");
+      line.setAttribute("x1", a.x * 1000); line.setAttribute("y1", a.y * 620);
+      line.setAttribute("x2", b.x * 1000); line.setAttribute("y2", b.y * 620);
+      if (stateOf[c.from_leg_key] === "active" && stateOf[c.to_leg_key] === "active") line.setAttribute("class", "wire-active");
+      else if (stateOf[c.from_leg_key] === "stopped" || stateOf[c.to_leg_key] === "stopped") line.setAttribute("class", "wire-dim");
+      svg.appendChild(line);
+      if (c.label) {
+        var t = document.createElementNS(NS, "text");
+        t.setAttribute("x", ((a.x + b.x) / 2) * 1000);
+        t.setAttribute("y", ((a.y + b.y) / 2) * 620 - 6);
+        t.setAttribute("text-anchor", "middle");
+        t.textContent = c.label;
+        svg.appendChild(t);
+      }
+    });
+
+    // Nodes
+    var wrap = $("nodes");
+    wrap.innerHTML = "";
+    var newStates = {};
+    legs.forEach(function (leg) {
+      var st = leg.state ? leg.state.state : "idle";
+      newStates[leg.leg_key] = st;
+      var node = document.createElement("div");
+      node.className = "leg st-" + st;
+      node.style.left = (pos[leg.leg_key].x * 100) + "%";
+      node.style.top = (pos[leg.leg_key].y * 100) + "%";
+      var marker = document.createElement("span");
+      marker.className = "marker";
+      marker.textContent = MARKER[st] || "";
+      node.appendChild(marker);
+      var h = document.createElement("h3");
+      h.textContent = leg.display_name || leg.leg_key;
+      node.appendChild(h);
+      if (leg.summary) {
+        var s = document.createElement("p");
+        s.className = "sum";
+        s.textContent = leg.summary;
+        node.appendChild(s);
+      }
+      // Client note only. Internal notes are never in this payload for a
+      // client sign-in and are never rendered here.
+      if (leg.state && leg.state.note) {
+        var n = document.createElement("p");
+        n.className = "lnote";
+        n.textContent = leg.state.note;
+        node.appendChild(n);
+      }
+      var lastTouch = leg.state ? (leg.state.heartbeat_at || leg.state.last_received_at) : null;
+      if (lastTouch) {
+        var age = document.createElement("p");
+        age.className = "age";
+        age.textContent = "Last movement " + ageText(lastTouch);
+        node.appendChild(age);
+      }
+      wrap.appendChild(node);
+      // One pulse per real transition into a notable state. The first render
+      // settles markers without bursting, so a pulse always means a change.
+      if (!first && prevStates && prevStates[leg.leg_key] !== undefined && prevStates[leg.leg_key] !== st && NOTABLE[st]) {
+        pulse(node, st);
+      }
+    });
+    prevStates = newStates;
+  }
+
+  // Password Show/Hide toggles (canonical standard: every password field).
+  document.querySelectorAll("[data-toggle]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var input = $(btn.getAttribute("data-toggle"));
+      var show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "Hide" : "Show";
+    });
+  });
+
+  $("login-submit").addEventListener("click", function () {
+    var email = $("login-email").value.trim();
+    var password = $("login-password").value;
+    var msg = $("login-msg");
+    if (!email || !password) { msg.textContent = "Enter your email and password."; return; }
+    msg.textContent = "Signing in...";
+    authFetch("/token?grant_type=password", "POST", { email: email, password: password }).then(function (res) {
+      if (res.ok && res.body && res.body.access_token) {
+        session = res.body;
+        saveSession(session);
+        msg.textContent = "";
+        enterApp();
+      } else {
+        msg.textContent = "That email and password did not work. Check them and try again.";
+      }
+    }).catch(function () { msg.textContent = "Sign-in could not be reached right now. Try again shortly."; });
+  });
+
+  $("go-forgot").addEventListener("click", function (ev) {
+    ev.preventDefault();
+    $("forgot-email").value = $("login-email").value.trim();
+    $("forgot-msg").textContent = "";
+    show("screen-forgot");
+  });
+  $("back-login-1").addEventListener("click", function (ev) { ev.preventDefault(); show("screen-login"); });
+  $("back-login-2").addEventListener("click", function (ev) { ev.preventDefault(); show("screen-login"); });
+
+  $("forgot-submit").addEventListener("click", function () {
+    var email = $("forgot-email").value.trim();
+    var msg = $("forgot-msg");
+    if (!email) { msg.textContent = "Enter your email."; return; }
+    msg.textContent = "Sending...";
+    authFetch("/recover", "POST", { email: email }).then(function (res) {
+      msg.textContent = res.ok ? "Check your email for a link to set a new password." : "That did not go through. Check the email and try again.";
+    }).catch(function () { msg.textContent = "That did not go through. Try again shortly."; });
+  });
+
+  $("setpw-submit").addEventListener("click", function () {
+    var p1 = $("setpw-password").value;
+    var p2 = $("setpw-password2").value;
+    var msg = $("setpw-msg");
+    if (!p1 || p1 !== p2) { msg.textContent = "Enter the same new password in both fields."; return; }
+    if (!session || !session.access_token) { msg.textContent = "This link has expired. Request a fresh one from the sign-in screen."; return; }
+    msg.textContent = "Saving...";
+    authFetch("/user", "PUT", { password: p1 }, session.access_token).then(function (res) {
+      if (res.ok) { msg.textContent = ""; enterApp(); }
+      else msg.textContent = "That password could not be saved. Try again.";
+    }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
+  });
+
+  ["picker-signout", "empty-signout", "map-signout"].forEach(function (id) {
+    $(id).addEventListener("click", signOut);
+  });
+  $("map-back").addEventListener("click", function () { stopPolling(); renderPicker(); show("screen-picker"); });
+
+  // Landing from a reset or invitation email link: the link returns here
+  // with a session in the URL fragment. A recovery landing sets a password
+  // first; any other landing goes straight in.
+  (function init() {
+    var hash = window.location.hash || "";
+    if (hash.indexOf("access_token=") !== -1) {
+      var params = new URLSearchParams(hash.slice(1));
+      var landed = {
+        access_token: params.get("access_token"),
+        refresh_token: params.get("refresh_token") || "",
+        token_type: "bearer"
+      };
+      if (landed.access_token) {
+        session = landed;
+        saveSession(session);
+        try { history.replaceState(null, "", window.location.pathname); } catch (e) {}
+        if (params.get("type") === "recovery") { show("screen-setpw"); return; }
+        enterApp();
+        return;
+      }
+    }
+    var saved = loadSession();
+    if (saved && saved.access_token) {
+      session = saved;
+      enterApp();
+      return;
+    }
+    show("screen-login");
+  })();
+</script>
+</body>
+</html>
