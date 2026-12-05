@@ -68,6 +68,34 @@
   .particle { position: absolute; width: 6px; height: 6px; border-radius: 50%; pointer-events: none; z-index: 3; animation: burst 1.15s ease-out forwards; }
   @keyframes burst { 0% { transform: translate(0,0) scale(1); opacity: 1; } 100% { transform: translate(var(--dx), var(--dy)) scale(.3); opacity: 0; } }
   .map-actions { display: flex; gap: 10px; margin-top: 14px; }
+
+  /* Operator index + CDE-001 delivery view (Phase 6, DEC-0144 / DEC-0161).
+     Operator-only surfaces; no client path renders these elements. The
+     treatments below mirror the map's state treatments (Section 3.3):
+     active glow, bugged alert marker, stuck waiting marker. */
+  .row .col { flex: 1; min-width: 0; }
+  .row .sub2 { font-size: 12.5px; color: #9fb0c3; margin-top: 3px; line-height: 1.45; }
+  .badge { font-size: 11px; color: #f2b544; border: 1px solid #6b5518; border-radius: 999px; padding: 1px 7px; margin-left: 8px; vertical-align: 2px; white-space: nowrap; }
+  .client { position: relative; background: #131e33; border: 1px solid #2c3f5e; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .client h3 { margin: 0 24px 4px 0; font-size: 15px; }
+  .client .marker { position: absolute; top: 10px; right: 12px; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; display: none; }
+  .client.mk-bugged .marker { display: block; background: #f0564f; color: #fff; }
+  .client.mk-stuck .marker { display: block; background: #f59e0b; color: #0b1220; }
+  .client.st-active { border-color: #f2b544; box-shadow: 0 0 18px rgba(242,181,68,.55), 0 0 46px rgba(242,181,68,.22); animation: breatheCard 2.8s ease-in-out infinite; }
+  @keyframes breatheCard { 0%,100% { transform: scale(1); } 50% { transform: scale(1.012); } }
+  .client .rollup { font-size: 13px; color: #cfe0f4; margin: 4px 0 2px; line-height: 1.7; }
+  .flag { font-size: 11.5px; border-radius: 999px; padding: 1px 8px; margin-right: 6px; white-space: nowrap; }
+  .flag-esc { background: rgba(240,86,79,.18); color: #ff8d87; border: 1px solid #f0564f; }
+  .flag-blocked { background: rgba(245,158,11,.15); color: #f5b04b; border: 1px solid #f59e0b; }
+  .flag-await { background: rgba(86,200,245,.13); color: #8fd8f8; border: 1px solid #56c8f5; }
+  .client .vflag { font-size: 12.5px; color: #9fb0c3; margin: 2px 0 0; }
+  .client .vflag .vok { color: #43d17c; font-weight: 600; }
+  .client .vflag .vstale { color: #f5b04b; font-weight: 600; }
+  .dgroup { margin-top: 10px; }
+  .dgroup h4 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #7186a3; }
+  .dgroup ul { margin: 0; padding-left: 16px; }
+  .dgroup li { font-size: 13.5px; line-height: 1.55; color: #eef2f7; }
+  .dgroup li .when { color: #7186a3; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -125,7 +153,7 @@
 
   <!-- Engine picker (shown only when this sign-in has more than one engine) -->
   <section id="screen-picker" class="card hidden">
-    <strong>Choose your engine</strong>
+    <strong id="picker-title">Choose your engine</strong>
     <div id="picker-rows"></div>
     <button class="ghost" id="picker-signout" type="button" style="margin-top:14px">Sign out</button>
   </section>
@@ -152,7 +180,26 @@
     </div>
     <div class="map-actions">
       <button class="ghost hidden" id="map-back" type="button">All engines</button>
+      <button class="ghost hidden" id="map-delivery" type="button">Client delivery</button>
       <button class="ghost" id="map-signout" type="button">Sign out</button>
+    </div>
+  </section>
+
+  <!-- Client delivery view (operator only, CDE-001; DEC-0161). Derived
+       per load from the CDE-001 event stream; renders only clients the
+       events evidence. Never reachable on a client sign-in. -->
+  <section id="screen-delivery" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1>Client delivery</h1>
+        <p class="note" id="delivery-sub" style="margin:2px 0 0"></p>
+      </div>
+      <div class="fresh" id="delivery-fresh"><span class="dot"></span><span id="delivery-fresh-text">Loading...</span></div>
+    </div>
+    <div id="delivery-list" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="delivery-back" type="button">Back to engine map</button>
+      <button class="ghost" id="delivery-signout" type="button">Sign out</button>
     </div>
   </section>
 </main>
@@ -179,13 +226,24 @@
   var pollTimer = null;
   var refreshing = false;
 
+  // Phase 6 (operator index + CDE-001 delivery view). operatorMode is set
+  // only when the caller's index includes an operator_only engine, which
+  // the function returns to operator callers alone; every client path
+  // below keeps the pre-Phase-6 behavior exactly.
+  var callerOperator = false;
+  var operatorMode = false;
+  var deliveryTimer = null;
+  var deliveryFetching = false;
+  var deliveryLastGoodAt = null;   // ISO time of the last good delivery render
+  var deliveryTruncated = false;   // event history exceeded the pull cap
+
   function $(id) { return document.getElementById(id); }
   function saveSession(s) { try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch (e) {} }
   function loadSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
   function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
 
   function show(id) {
-    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map"].forEach(function (s) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery"].forEach(function (s) {
       $(s).classList.toggle("hidden", s !== id);
     });
     $("main").classList.toggle("wide", id === "screen-map");
@@ -239,10 +297,14 @@
 
   function signOut() {
     stopPolling();
+    stopDeliveryPolling();
     session = null;
     lastMap = null;
     prevStates = null;
     currentEngineCode = null;
+    callerOperator = false;
+    operatorMode = false;
+    deliveryLastGoodAt = null;
     clearSession();
     $("login-msg").textContent = "";
     show("screen-login");
@@ -257,7 +319,14 @@
         return;
       }
       enginesCache = (res.body && res.body.engines) || [];
+      callerOperator = !!(res.body && res.body.caller && res.body.caller.operator);
+      // The operator index (DEC-0144) takes over the picker only when this
+      // caller can see an internal engine. The function returns
+      // operator_only engines to operator callers alone, so a client
+      // sign-in never enters this branch and keeps the behavior below.
+      operatorMode = enginesCache.some(function (e) { return !!e.operator_only; });
       if (enginesCache.length === 0) { show("screen-empty"); return; }
+      if (operatorMode) { renderOperatorIndex(); show("screen-picker"); return; }
       if (enginesCache.length === 1) { openMap(enginesCache[0].engine_code); return; }
       renderPicker();
       show("screen-picker");
@@ -285,16 +354,73 @@
     });
   }
 
+  // Operator index (DEC-0144): every engine on the stack with its status
+  // and a leg state summary; internal engines badged. Rendered only in
+  // operatorMode; the client picker above is untouched.
+  var STATE_ORDER = ["active", "queued", "stuck", "bugged", "finished", "paused", "stopped", "idle"];
+  function renderOperatorIndex() {
+    $("picker-title").textContent = "Operator index";
+    var rows = $("picker-rows");
+    rows.innerHTML = "";
+    enginesCache.forEach(function (e) {
+      var row = document.createElement("div");
+      row.className = "row tap";
+      var col = document.createElement("div");
+      col.className = "col";
+      var nameLine = document.createElement("div");
+      var name = document.createElement("span");
+      name.textContent = e.display_name || e.engine_code;
+      nameLine.appendChild(name);
+      if (e.operator_only) {
+        var badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "Internal";
+        nameLine.appendChild(badge);
+      }
+      col.appendChild(nameLine);
+      var legs = e.legs || {};
+      var parts = [];
+      parts.push((legs.total || 0) + (legs.total === 1 ? " leg" : " legs"));
+      var byState = legs.by_state || {};
+      STATE_ORDER.forEach(function (s) { if (byState[s]) parts.push(byState[s] + " " + s); });
+      if (legs.active_leg_keys && legs.active_leg_keys.length) parts.push("working: " + legs.active_leg_keys.join(", "));
+      parts.push(e.last_event_at ? "last event " + ageText(e.last_event_at) : "no events yet");
+      var sub = document.createElement("div");
+      sub.className = "sub2";
+      sub.textContent = parts.join(" · ");
+      col.appendChild(sub);
+      var tag = document.createElement("span");
+      tag.className = "tag" + (e.status === "live" ? " live" : "");
+      tag.textContent = e.status === "live" ? "Live" : (e.status === "building" ? "Being built" : e.status);
+      row.appendChild(col);
+      row.appendChild(tag);
+      row.addEventListener("click", function () { openMap(e.engine_code); });
+      rows.appendChild(row);
+    });
+  }
+
+  function showPicker() {
+    if (operatorMode) renderOperatorIndex();
+    else renderPicker();
+    show("screen-picker");
+  }
+
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   }
 
   function openMap(engineCode) {
+    stopDeliveryPolling();
     currentEngineCode = engineCode;
     lastMap = null;
     prevStates = null;
     show("screen-map");
-    $("map-back").classList.toggle("hidden", enginesCache.length < 2);
+    $("map-back").classList.toggle("hidden", enginesCache.length < 2 && !operatorMode);
+    // The Client delivery entry exists only on an internal engine's map,
+    // which only an operator sign-in can open at all.
+    var entry = null;
+    enginesCache.forEach(function (e) { if (e.engine_code === engineCode) entry = e; });
+    $("map-delivery").classList.toggle("hidden", !(entry && entry.operator_only));
     setFresh("Loading...", false);
     loadMap(true);
     stopPolling();
@@ -493,6 +619,352 @@
     prevStates = newStates;
   }
 
+  // === DELIVERY DERIVATION (pure; exercised by phase6/test-derivation.mjs) ===
+  // DEC-0161 derivation over the CDE-001 event stream (GET /:code/events
+  // shape: id, leg_key, seq, state, previous_state, occurred_at,
+  // received_at, actor, note, metadata, internal_note for operators).
+  // A client exists here only when events evidence one: an event whose
+  // metadata carries client_key + del_id ties a DEL entry to the event's
+  // leg. internal_note is never read. Nothing is invented: no roster, no
+  // names beyond a client_name the events themselves carry.
+  function normDelStatus(raw) {
+    if (typeof raw !== "string") return null;
+    var s = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (s === "new") return "new";
+    if (s === "in_progress" || s === "inprogress") return "in_progress";
+    if (s === "draft" || s === "awaiting_hayden" || s === "awaiting_approval" || s === "awaiting") return "awaiting";
+    if (s === "blocked") return "blocked";
+    if (s === "escalated") return "escalated";
+    if (s === "done" || s === "complete" || s === "completed" || s === "closed") return "done";
+    return s; // an unknown status passes through and renders under its own name
+  }
+
+  // Fallback only, for entries whose events never carry del_status: the
+  // tying event's leg state is the best evidence of the entry's state.
+  function statusFromLegState(state) {
+    if (state === "active") return "in_progress";
+    if (state === "queued") return "new";
+    if (state === "finished") return "done";
+    return null;
+  }
+
+  function deriveDeliveryView(events) {
+    var entriesByClient = {};  // client_key -> { del_id -> entry }
+    var metaByClient = {};     // client_key -> { name, latest_at } from any client-tied event
+    var checksByClient = {};   // client_key -> latest hub check result
+    var legLatest = {};        // leg_key -> latest event in feed order
+    (events || []).forEach(function (ev) {
+      if (!ev || !ev.leg_key) return;
+      legLatest[ev.leg_key] = ev;
+      var md = ev.metadata || {};
+      var ck = (typeof md.client_key === "string" && md.client_key) ? md.client_key : null;
+      if (!ck) return;
+      var at = ev.received_at || ev.occurred_at || null;
+      var meta = metaByClient[ck] || (metaByClient[ck] = { name: null, latest_at: null });
+      if (typeof md.client_name === "string" && md.client_name) meta.name = md.client_name;
+      if (at && (!meta.latest_at || at > meta.latest_at)) meta.latest_at = at;
+      // Client Hub check results ride the coordinator leg's events with
+      // hub_check in metadata (Schema Section 2.5); the latest per client
+      // wins. The metadata signature is the discriminator.
+      if (typeof md.hub_check === "string" && md.hub_check) {
+        checksByClient[ck] = {
+          flag: md.hub_check,
+          at: (typeof md.checked_at === "string" && md.checked_at) ? md.checked_at : at,
+          differing_fields: Array.isArray(md.differing_fields) ? md.differing_fields.slice() : []
+        };
+      }
+      if (!md.del_id) return;
+      var byDel = entriesByClient[ck] || (entriesByClient[ck] = {});
+      var entry = byDel[md.del_id];
+      if (!entry) {
+        entry = byDel[md.del_id] = {
+          del_id: md.del_id, leg_key: ev.leg_key, status: null,
+          status_locked: false, last_state: null, last_event_at: null
+        };
+      }
+      entry.leg_key = ev.leg_key;
+      entry.last_state = ev.state || null;
+      if (at) entry.last_event_at = at;
+      var st = normDelStatus(md.del_status);
+      if (st) { entry.status = st; entry.status_locked = true; }
+      else if (!entry.status_locked) {
+        var fb = statusFromLegState(ev.state);
+        if (fb) entry.status = fb;
+      }
+    });
+
+    // Client glow (doc 08 Section 3): a leg's latest event, when it is an
+    // active event tied to a client's DEL entry, lights that client until
+    // the leg's next state event replaces it.
+    var glowing = {};
+    Object.keys(legLatest).forEach(function (legKey) {
+      var ev = legLatest[legKey];
+      var md = ev.metadata || {};
+      if (ev.state === "active" && typeof md.client_key === "string" && md.client_key && md.del_id) {
+        glowing[md.client_key] = true;
+      }
+    });
+
+    var clients = Object.keys(entriesByClient).map(function (ck) {
+      var byDel = entriesByClient[ck];
+      var entries = Object.keys(byDel).map(function (d) {
+        var e = byDel[d];
+        return {
+          del_id: e.del_id, leg_key: e.leg_key,
+          status: e.status || "new",
+          last_state: e.last_state, last_event_at: e.last_event_at
+        };
+      });
+      var counts = {};
+      entries.forEach(function (e) { counts[e.status] = (counts[e.status] || 0) + 1; });
+      var meta = metaByClient[ck] || { name: null, latest_at: null };
+      return {
+        client_key: ck,
+        name: meta.name || ck,
+        entries: entries,
+        counts: counts,
+        awaiting: counts.awaiting || 0,
+        blocked: counts.blocked || 0,
+        escalated: counts.escalated || 0,
+        glowing: !!glowing[ck],
+        // Escalated carries the bugged (alert) treatment, blocked the
+        // stuck (waiting) treatment, per the state vocabulary's meanings.
+        alert: (counts.escalated || 0) > 0 ? "escalated" : ((counts.blocked || 0) > 0 ? "blocked" : null),
+        check: checksByClient[ck] || { flag: "not_yet_checked", at: null, differing_fields: [] },
+        latest_at: meta.latest_at
+      };
+    });
+    // Rollup order (doc 08 Section 1): escalated, blocked, and
+    // awaiting-Hayden clients first, then glowing clients, then the rest;
+    // newest activity first inside a rank.
+    function rank(c) {
+      if (c.escalated > 0) return 0;
+      if (c.blocked > 0) return 1;
+      if (c.awaiting > 0) return 2;
+      if (c.glowing) return 3;
+      return 4;
+    }
+    clients.sort(function (a, b) {
+      var r = rank(a) - rank(b);
+      if (r !== 0) return r;
+      return String(b.latest_at || "").localeCompare(String(a.latest_at || ""));
+    });
+    return { clients: clients };
+  }
+  // === END DELIVERY DERIVATION ===
+
+  var DELIVERY_EVENT_CAP_PAGES = 10; // 10 pages x 500 = 5,000 events
+
+  function stopDeliveryPolling() {
+    if (deliveryTimer) { clearInterval(deliveryTimer); deliveryTimer = null; }
+  }
+
+  function setDeliveryFresh(text, stale) {
+    $("delivery-fresh-text").textContent = text;
+    $("delivery-fresh").classList.toggle("stale", !!stale);
+  }
+
+  function openDelivery() {
+    stopPolling();
+    show("screen-delivery");
+    var entry = null;
+    enginesCache.forEach(function (e) { if (e.engine_code === currentEngineCode) entry = e; });
+    $("delivery-sub").textContent = entry ? (entry.display_name || entry.engine_code) + " · internal engine" : "";
+    setDeliveryFresh("Loading...", false);
+    loadDelivery();
+    stopDeliveryPolling();
+    deliveryTimer = setInterval(loadDelivery, POLL_MS);
+  }
+
+  // The events feed answers oldest first behind a forward cursor, and the
+  // derivation needs the whole stream, so page until a short page comes
+  // back or the cap is reached. There is no newest-first read; if the cap
+  // is ever hit the freshness line says so rather than implying currency.
+  function fetchAllEvents(code) {
+    var all = [];
+    var since = null;
+    var pages = 0;
+    function next() {
+      var path = "/" + encodeURIComponent(code) + "/events?limit=500" + (since ? "&since=" + encodeURIComponent(since) : "");
+      return engineCall(path).then(function (res) {
+        if (!res.ok) { var err = new Error("events_" + res.status); err.status = res.status; throw err; }
+        var evs = (res.body && res.body.events) || [];
+        all = all.concat(evs);
+        pages += 1;
+        var nc = res.body ? res.body.next_cursor : null;
+        if (evs.length >= 500 && nc && nc !== since && pages < DELIVERY_EVENT_CAP_PAGES) {
+          since = nc;
+          return next();
+        }
+        deliveryTruncated = evs.length >= 500 && pages >= DELIVERY_EVENT_CAP_PAGES;
+        return all;
+      });
+    }
+    return next();
+  }
+
+  function loadDelivery() {
+    if (!currentEngineCode || deliveryFetching) return;
+    deliveryFetching = true;
+    fetchAllEvents(currentEngineCode).then(function (events) {
+      deliveryFetching = false;
+      deliveryLastGoodAt = new Date().toISOString();
+      renderDelivery(deriveDeliveryView(events));
+      setDeliveryFresh("Polling · Updated " + fmtTime(deliveryLastGoodAt) + (deliveryTruncated ? " · history capped at 5,000 events" : ""), false);
+    }).catch(function (err) {
+      deliveryFetching = false;
+      if (err && err.status === 401) { stopDeliveryPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      // Any other failure keeps the last good render and says so, as the map does.
+      if (deliveryLastGoodAt) setDeliveryFresh("Polling · showing the last update from " + fmtTime(deliveryLastGoodAt) + ", retrying", true);
+      else setDeliveryFresh("Could not load. Retrying...", true);
+    });
+  }
+
+  function legDisplayName(legKey) {
+    if (lastMap && lastMap.legs) {
+      for (var i = 0; i < lastMap.legs.length; i++) {
+        if (lastMap.legs[i].leg_key === legKey) return lastMap.legs[i].display_name || legKey;
+      }
+    }
+    return legKey;
+  }
+
+  function renderDelivery(view) {
+    var list = $("delivery-list");
+    list.innerHTML = "";
+    if (!view.clients.length) {
+      // Honest empty state: CDE-001's stream so far is its seed events,
+      // none of which carry client metadata, so there is no roster to
+      // show and no verified flag anyone has earned.
+      var card = document.createElement("div");
+      card.className = "card";
+      var strong = document.createElement("strong");
+      strong.textContent = "No client delivery activity yet";
+      card.appendChild(strong);
+      var p = document.createElement("p");
+      p.className = "note";
+      p.textContent = "Clients appear here when a delivery leg records work for them on this engine. Nothing has been recorded yet, and no Client Hub check has run, so no client carries a verified flag.";
+      card.appendChild(p);
+      list.appendChild(card);
+      return;
+    }
+    view.clients.forEach(function (c) { list.appendChild(renderClientCard(c)); });
+  }
+
+  function renderClientCard(c) {
+    var card = document.createElement("div");
+    card.className = "client" + (c.glowing ? " st-active" : "") +
+      (c.alert === "escalated" ? " mk-bugged" : (c.alert === "blocked" ? " mk-stuck" : ""));
+    var marker = document.createElement("span");
+    marker.className = "marker";
+    marker.textContent = c.alert === "escalated" ? "!" : (c.alert === "blocked" ? "…" : "");
+    card.appendChild(marker);
+    var h = document.createElement("h3");
+    h.textContent = c.name;
+    card.appendChild(h);
+
+    // Rollup: the flags Hayden acts on come first (awaiting him, blocked,
+    // escalated), then the plain counts.
+    var rollup = document.createElement("p");
+    rollup.className = "rollup";
+    if (c.escalated > 0) rollup.appendChild(flagChip("flag-esc", "Escalated: " + c.escalated));
+    if (c.blocked > 0) rollup.appendChild(flagChip("flag-blocked", "Blocked: " + c.blocked));
+    if (c.awaiting > 0) rollup.appendChild(flagChip("flag-await", "Awaiting Hayden: " + c.awaiting));
+    var countParts = [];
+    if (c.counts.in_progress) countParts.push(c.counts.in_progress + " in progress");
+    if (c.counts.new) countParts.push(c.counts.new + " next");
+    if (c.counts.done) countParts.push(c.counts.done + " done");
+    Object.keys(c.counts).forEach(function (s) {
+      if (s === "in_progress" || s === "new" || s === "done" || s === "awaiting" || s === "blocked" || s === "escalated") return;
+      countParts.push(c.counts[s] + " " + s.replace(/_/g, " "));
+    });
+    rollup.appendChild(document.createTextNode(countParts.join(" · ")));
+    card.appendChild(rollup);
+
+    // Client Hub verified flag: rendered only from the Coordinator's
+    // check events. Absence of a check event is NOT YET CHECKED, never a
+    // guessed green (DEC-0161).
+    var vf = document.createElement("p");
+    vf.className = "vflag";
+    vf.appendChild(document.createTextNode("Client Hub: "));
+    var vspan = document.createElement("span");
+    if (c.check.flag === "verified") {
+      vspan.className = "vok";
+      vspan.textContent = "VERIFIED";
+      vf.appendChild(vspan);
+      if (c.check.at) vf.appendChild(document.createTextNode(" · checked " + ageText(c.check.at)));
+    } else if (c.check.flag === "stale") {
+      vspan.className = "vstale";
+      vspan.textContent = "STALE";
+      vf.appendChild(vspan);
+      if (c.check.differing_fields && c.check.differing_fields.length) {
+        vf.appendChild(document.createTextNode(" · differs on: " + c.check.differing_fields.join(", ")));
+      }
+      if (c.check.at) vf.appendChild(document.createTextNode(" · checked " + ageText(c.check.at)));
+    } else {
+      vspan.textContent = "NOT YET CHECKED";
+      vf.appendChild(vspan);
+      if (c.check.at) vf.appendChild(document.createTextNode(" · last check " + ageText(c.check.at)));
+    }
+    card.appendChild(vf);
+
+    var groups = [
+      ["in_progress", "In progress"],
+      ["new", "Next"],
+      ["awaiting", "Awaiting Hayden"],
+      ["blocked", "Blocked"],
+      ["escalated", "Escalated"],
+      ["done", "Done"]
+    ];
+    var known = {};
+    groups.forEach(function (g) {
+      known[g[0]] = true;
+      var items = c.entries.filter(function (e) { return e.status === g[0]; });
+      if (items.length) card.appendChild(renderEntryGroup(g[1], items));
+    });
+    Object.keys(c.counts).forEach(function (s) {
+      if (known[s]) return;
+      var items = c.entries.filter(function (e) { return e.status === s; });
+      if (items.length) card.appendChild(renderEntryGroup(s.replace(/_/g, " "), items));
+    });
+    return card;
+  }
+
+  function flagChip(cls, text) {
+    var s = document.createElement("span");
+    s.className = "flag " + cls;
+    s.textContent = text;
+    return s;
+  }
+
+  function renderEntryGroup(title, items) {
+    var sorted = items.slice().sort(function (a, b) {
+      return String(b.last_event_at || "").localeCompare(String(a.last_event_at || ""));
+    });
+    var g = document.createElement("div");
+    g.className = "dgroup";
+    var h = document.createElement("h4");
+    h.textContent = title;
+    g.appendChild(h);
+    var ul = document.createElement("ul");
+    sorted.forEach(function (e) {
+      var li = document.createElement("li");
+      li.appendChild(document.createTextNode(e.del_id + " · " + legDisplayName(e.leg_key)));
+      if (e.last_event_at) {
+        var when = document.createElement("span");
+        when.className = "when";
+        when.textContent = " · " + ageText(e.last_event_at);
+        li.appendChild(when);
+      }
+      ul.appendChild(li);
+    });
+    g.appendChild(ul);
+    return g;
+  }
+
+  $("map-delivery").addEventListener("click", openDelivery);
+  $("delivery-back").addEventListener("click", function () { stopDeliveryPolling(); openMap(currentEngineCode); });
+
   // Password Show/Hide toggles (canonical standard: every password field).
   document.querySelectorAll("[data-toggle]").forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -553,10 +1025,10 @@
     }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
   });
 
-  ["picker-signout", "empty-signout", "map-signout"].forEach(function (id) {
+  ["picker-signout", "empty-signout", "map-signout", "delivery-signout"].forEach(function (id) {
     $(id).addEventListener("click", signOut);
   });
-  $("map-back").addEventListener("click", function () { stopPolling(); renderPicker(); show("screen-picker"); });
+  $("map-back").addEventListener("click", function () { stopPolling(); showPicker(); });
 
   // Landing from a reset or invitation email link: the link returns here
   // with a session in the URL fragment. A recovery landing sets a password
