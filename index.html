@@ -41,12 +41,25 @@
   #wires line.wire-active { stroke: #f2b544; stroke-width: 2.5; filter: drop-shadow(0 0 5px rgba(242,181,68,.85)); }
   #wires line.wire-dim { stroke: #263550; opacity: .45; }
   #wires text { fill: #9fb0c3; font-size: 11px; }
-  .leg { position: absolute; width: 158px; transform: translate(-50%, -50%); background: #131e33; border: 1px solid #2c3f5e; border-radius: 12px; padding: 10px 12px; z-index: 2; }
+  .leg { position: absolute; width: 158px; transform: translate(-50%, -50%); background: #131e33; border: 1px solid #2c3f5e; border-radius: 12px; padding: 10px 12px; z-index: 2; cursor: pointer; }
   .leg h3 { margin: 0 24px 3px 0; font-size: 14px; line-height: 1.3; }
   .leg .sum { font-size: 12px; color: #9fb0c3; line-height: 1.45; margin: 0; }
   .leg .lnote { font-size: 12px; color: #cfe0f4; line-height: 1.45; margin: 7px 0 0; }
   .leg .age { font-size: 11px; color: #7186a3; margin: 7px 0 0; }
   .leg .marker { position: absolute; top: 8px; right: 10px; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; display: none; }
+  /* Widget form (Phase 7, Hayden Dec 6, 2026): a leg rests as a single
+     titled pill and expands to the full card on tap. The collapsed node
+     carries class "widget"; the one expanded node carries "expanded"
+     instead. State classes (st-*) and their treatments are unchanged and
+     apply in both forms; breathe still animates the node's own transform,
+     which neither form overrides. */
+  .leg.widget { display: flex; align-items: center; gap: 8px; width: auto; min-width: 0; max-width: 250px; padding: 8px 12px; border-radius: 999px; }
+  .leg.widget h3 { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .leg.widget .marker { top: 50%; transform: translateY(-50%); right: 8px; }
+  .leg.widget.st-finished, .leg.widget.st-bugged, .leg.widget.st-stuck, .leg.widget.st-paused { padding-right: 38px; }
+  .leg .chev { flex: none; width: 7px; height: 7px; border-right: 2px solid #9fb0c3; border-bottom: 2px solid #9fb0c3; transform: rotate(45deg); }
+  .leg.expanded { z-index: 6; padding-bottom: 24px; }
+  .leg.expanded .chev { position: absolute; right: 12px; bottom: 11px; transform: rotate(-135deg); }
   .leg.st-queued { outline: 1px solid #5b7ca6; outline-offset: 3px; animation: breathe 3.6s ease-in-out infinite; }
   .leg.st-active { border-color: #f2b544; box-shadow: 0 0 18px rgba(242,181,68,.55), 0 0 46px rgba(242,181,68,.22); animation: breathe 2.8s ease-in-out infinite; }
   .leg.st-finished .marker { display: block; background: #43d17c; color: #0b1220; }
@@ -223,6 +236,7 @@
   var currentEngineCode = null;
   var lastMap = null;          // last good map payload; kept on errors
   var prevStates = null;       // leg_key -> state name, for transition diffs
+  var expandedLegKey = null;   // leg_key of the one expanded map widget, if any
   var pollTimer = null;
   var refreshing = false;
 
@@ -307,6 +321,7 @@
     session = null;
     lastMap = null;
     prevStates = null;
+    expandedLegKey = null;
     currentEngineCode = null;
     callerOperator = false;
     operatorMode = false;
@@ -428,6 +443,7 @@
     currentEngineCode = engineCode;
     lastMap = null;
     prevStates = null;
+    expandedLegKey = null;
     show("screen-map");
     $("map-back").classList.toggle("hidden", enginesCache.length < 2 && !operatorMode);
     // The Client delivery entry exists only on an internal engine's map,
@@ -562,6 +578,9 @@
     var pos = layoutFor(map);
     var stateOf = {};
     legs.forEach(function (leg) { stateOf[leg.leg_key] = leg.state ? leg.state.state : "idle"; });
+    // The expanded widget survives poll rebuilds, but not the leg itself:
+    // if the expanded leg is gone from this payload, nothing is expanded.
+    if (expandedLegKey && !stateOf.hasOwnProperty(expandedLegKey)) expandedLegKey = null;
 
     // Wires
     var svg = $("wires");
@@ -573,7 +592,12 @@
       var line = document.createElementNS(NS, "line");
       line.setAttribute("x1", a.x * 1000); line.setAttribute("y1", a.y * 620);
       line.setAttribute("x2", b.x * 1000); line.setAttribute("y2", b.y * 620);
-      if (stateOf[c.from_leg_key] === "active" && stateOf[c.to_leg_key] === "active") line.setAttribute("class", "wire-active");
+      // While one widget is expanded, its wires take the active treatment
+      // and every other wire dims; with nothing expanded the state rules
+      // below apply exactly as before.
+      if (expandedLegKey && (c.from_leg_key === expandedLegKey || c.to_leg_key === expandedLegKey)) line.setAttribute("class", "wire-active");
+      else if (expandedLegKey) line.setAttribute("class", "wire-dim");
+      else if (stateOf[c.from_leg_key] === "active" && stateOf[c.to_leg_key] === "active") line.setAttribute("class", "wire-active");
       else if (stateOf[c.from_leg_key] === "stopped" || stateOf[c.to_leg_key] === "stopped") line.setAttribute("class", "wire-dim");
       svg.appendChild(line);
       if (c.label) {
@@ -593,8 +617,9 @@
     legs.forEach(function (leg) {
       var st = leg.state ? leg.state.state : "idle";
       newStates[leg.leg_key] = st;
+      var isExpanded = expandedLegKey === leg.leg_key;
       var node = document.createElement("div");
-      node.className = "leg st-" + st;
+      node.className = "leg st-" + st + (isExpanded ? " expanded" : " widget");
       node.style.left = (pos[leg.leg_key].x * 100) + "%";
       node.style.top = (pos[leg.leg_key].y * 100) + "%";
       var marker = document.createElement("span");
@@ -604,27 +629,42 @@
       var h = document.createElement("h3");
       h.textContent = leg.display_name || leg.leg_key;
       node.appendChild(h);
-      if (leg.summary) {
-        var s = document.createElement("p");
-        s.className = "sum";
-        s.textContent = leg.summary;
-        node.appendChild(s);
+      var chev = document.createElement("span");
+      chev.className = "chev";
+      node.appendChild(chev);
+      // The detail elements exist only in the expanded card; the collapsed
+      // widget is title, marker, and chevron alone.
+      if (isExpanded) {
+        if (leg.summary) {
+          var s = document.createElement("p");
+          s.className = "sum";
+          s.textContent = leg.summary;
+          node.appendChild(s);
+        }
+        // Client note only. Internal notes are never in this payload for a
+        // client sign-in and are never rendered here.
+        if (leg.state && leg.state.note) {
+          var n = document.createElement("p");
+          n.className = "lnote";
+          n.textContent = leg.state.note;
+          node.appendChild(n);
+        }
+        var lastTouch = leg.state ? (leg.state.heartbeat_at || leg.state.last_received_at) : null;
+        if (lastTouch) {
+          var age = document.createElement("p");
+          age.className = "age";
+          age.textContent = "Last movement " + ageText(lastTouch);
+          node.appendChild(age);
+        }
       }
-      // Client note only. Internal notes are never in this payload for a
-      // client sign-in and are never rendered here.
-      if (leg.state && leg.state.note) {
-        var n = document.createElement("p");
-        n.className = "lnote";
-        n.textContent = leg.state.note;
-        node.appendChild(n);
-      }
-      var lastTouch = leg.state ? (leg.state.heartbeat_at || leg.state.last_received_at) : null;
-      if (lastTouch) {
-        var age = document.createElement("p");
-        age.className = "age";
-        age.textContent = "Last movement " + ageText(lastTouch);
-        node.appendChild(age);
-      }
+      // Tap toggles: expand this widget (collapsing any other), or collapse
+      // it if it is the expanded one. Re-rendering from lastMap re-applies
+      // the same states, so the transition diff sees no change and no
+      // pulse fires for a pure expand or collapse.
+      node.addEventListener("click", function () {
+        expandedLegKey = (expandedLegKey === leg.leg_key) ? null : leg.leg_key;
+        renderMap(lastMap, false);
+      });
       wrap.appendChild(node);
       // One pulse per real transition into a notable state. The first render
       // settles markers without bursting, so a pulse always means a change.
