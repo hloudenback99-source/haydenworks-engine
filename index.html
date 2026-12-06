@@ -377,6 +377,13 @@
       var name = document.createElement("span");
       name.textContent = e.display_name || e.engine_code;
       nameLine.appendChild(name);
+      // Operator index only: client engines share the client-facing title
+      // ("Your AI Engine"), so the code rides beside the name to tell them
+      // apart (Hayden, Dec 6, 2026). Client sessions never render this list.
+      var code = document.createElement("span");
+      code.className = "sub2";
+      code.textContent = " " + e.engine_code;
+      nameLine.appendChild(code);
       if (e.operator_only) {
         var badge = document.createElement("span");
         badge.className = "badge";
@@ -386,6 +393,7 @@
       col.appendChild(nameLine);
       var legs = e.legs || {};
       var parts = [];
+      if (e.tenant) parts.push(e.tenant);
       parts.push((legs.total || 0) + (legs.total === 1 ? " leg" : " legs"));
       var byState = legs.by_state || {};
       STATE_ORDER.forEach(function (s) { if (byState[s]) parts.push(byState[s] + " " + s); });
@@ -543,7 +551,9 @@
   function renderMap(map, first) {
     lastMap = map;
     var engine = map.engine || {};
-    $("map-title").textContent = engine.display_name || "Your AI Engine";
+    // In operator mode the engine code rides along in the title, since
+    // client engines share the "Your AI Engine" display name (Dec 6, 2026).
+    $("map-title").textContent = (engine.display_name || "Your AI Engine") + (operatorMode && engine.engine_code ? " · " + engine.engine_code : "");
     $("map-status").textContent = engine.status === "building" ? "Your engine is being built. Its parts will appear here as they come online." :
       engine.status === "paused" ? "Your engine is paused right now." : "";
     setFresh("Polling · Updated " + fmtTime(map.generated_at), false);
