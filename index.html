@@ -142,6 +142,28 @@
   .itable td { padding: 7px 10px 7px 0; border-bottom: 1px solid #1b2942; color: #eef2f7; vertical-align: top; }
   .itable tr:last-child td { border-bottom: 0; }
   .itablewrap { overflow-x: auto; }
+
+  /* Phase 10 (Hayden Dec 6, 2026): leg search reference highlight, the
+     Hub / Calibration indicator row, and the Feature / Connections
+     Banks. The reference highlight is a violet treatment used by no
+     state, so a searched-for leg reads as "marked for reference" and
+     never as a state change. It is additive: state classes, the Phase 7
+     expand spotlight, and the wire state rules are unchanged. */
+  #wires line.wire-ref { stroke: #b18cff; stroke-width: 2.5; filter: drop-shadow(0 0 5px rgba(177,140,255,.85)); }
+  .leg.leg-ref { outline: 2px solid #b18cff; outline-offset: 2px; box-shadow: 0 0 18px rgba(177,140,255,.55), 0 0 46px rgba(177,140,255,.22); }
+  .leg.leg-dimmed { opacity: .45; }
+  .indrow { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 7px; font-size: 13px; color: #9fb0c3; }
+  .indrow .ind-label { font-weight: 600; }
+  .searchrow { margin-top: 9px; max-width: 640px; }
+  .searchrow .srow { display: flex; gap: 8px; align-items: center; }
+  .stchip { display: inline-block; font-size: 11.5px; border-radius: 999px; padding: 1px 8px; border: 1px solid #2c3f5e; color: #9fb0c3; white-space: nowrap; }
+  .stchip.st-active { color: #f2b544; border-color: #f2b544; }
+  .stchip.st-queued { color: #f5b04b; border-color: #f59e0b; }
+  .stchip.st-finished { color: #43d17c; border-color: #43d17c; }
+  .stchip.st-bugged { color: #ff8d87; border-color: #f0564f; }
+  .stchip.st-stuck { color: #f5b04b; border-color: #f59e0b; }
+  .stchip.st-paused { color: #8fd8f8; border-color: #56c8f5; }
+  .stchip.st-stopped { color: #96a0af; border-color: #5b6b82; }
 </style>
 </head>
 <body>
@@ -216,6 +238,7 @@
     <div class="map-head">
       <div>
         <h1 id="map-title">Your AI Engine</h1>
+        <p class="note hidden" id="map-purpose" style="margin:2px 0 0"></p>
         <p class="note" id="map-status" style="margin:2px 0 0"></p>
         <div class="livebar hidden" id="map-livebar">
           <span class="ls-label">Status:</span>
@@ -223,6 +246,18 @@
         </div>
         <div class="blockerbar hidden" id="map-blockerbar">
           <span class="chip" id="blocker-chip"></span><span id="blocker-text"></span>
+        </div>
+        <div class="indrow hidden" id="map-indrow">
+          <span><span class="ind-label">Hub:</span><span class="chip" id="chip-hub"></span></span>
+          <span><span class="ind-label">Calibration:</span><span class="chip" id="chip-calib"></span></span>
+        </div>
+        <div class="searchrow hidden" id="map-searchrow">
+          <div class="srow">
+            <input id="leg-search" type="text" list="leg-list" placeholder="Find a leg on this map" autocomplete="off">
+            <datalist id="leg-list"></datalist>
+            <button class="ghost hidden" id="leg-search-clear" type="button">Clear</button>
+          </div>
+          <p class="note hidden" id="leg-search-note" style="margin:4px 0 0">No leg matches that name</p>
         </div>
       </div>
       <div class="fresh" id="map-fresh"><span class="dot"></span><span id="map-fresh-text">Loading...</span></div>
@@ -235,6 +270,8 @@
       <button class="ghost hidden" id="map-back" type="button">All engines</button>
       <button class="ghost hidden" id="map-delivery" type="button">Client delivery</button>
       <button class="ghost" id="map-insights" type="button">Engine Insights</button>
+      <button class="ghost" id="map-features" type="button">Feature Bank</button>
+      <button class="ghost" id="map-connections" type="button">Connections Bank</button>
       <button class="ghost" id="map-signout" type="button">Sign out</button>
     </div>
   </section>
@@ -274,6 +311,40 @@
       <button class="ghost" id="insights-signout" type="button">Sign out</button>
     </div>
   </section>
+
+  <!-- Feature Bank (Phase 10). Every feature this engine holds is one
+       of its legs; the bank lists them from the map payload alone, as of
+       the map's own generated_at. A snapshot, not a live feed. -->
+  <section id="screen-features" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1 id="features-title">Feature Bank</h1>
+        <p class="note" id="features-data" style="margin:2px 0 0"></p>
+      </div>
+    </div>
+    <div id="features-list" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="features-back" type="button">Back to engine map</button>
+      <button class="ghost" id="features-signout" type="button">Sign out</button>
+    </div>
+  </section>
+
+  <!-- Connections Bank (Phase 10). Group 1 renders only connection
+       entries recorded in a leg's config; nothing is inferred. Group 2
+       is the engine's own wiring from the map payload. -->
+  <section id="screen-connections" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1 id="connections-title">Connections Bank</h1>
+        <p class="note" id="connections-data" style="margin:2px 0 0"></p>
+      </div>
+    </div>
+    <div id="connections-body" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="connections-back" type="button">Back to engine map</button>
+      <button class="ghost" id="connections-signout" type="button">Sign out</button>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -296,6 +367,7 @@
   var lastMap = null;          // last good map payload; kept on errors
   var prevStates = null;       // leg_key -> state name, for transition diffs
   var expandedLegKey = null;   // leg_key of the one expanded map widget, if any
+  var refLegKey = null;        // leg_key carrying the search reference highlight (Phase 10)
   var pollTimer = null;
   var refreshing = false;
 
@@ -328,13 +400,15 @@
   function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
 
   function show(id) {
-    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights"].forEach(function (s) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights", "screen-features", "screen-connections"].forEach(function (s) {
       $(s).classList.toggle("hidden", s !== id);
     });
     // Insights carries wide tables, so it takes the map's wide frame and
-    // hidden brand, like the map; every other screen keeps the old rules.
-    $("main").classList.toggle("wide", id === "screen-map" || id === "screen-insights");
-    $("brand").classList.toggle("hidden", id === "screen-map" || id === "screen-insights");
+    // hidden brand, like the map; the Phase 10 banks mirror that
+    // treatment. Every other screen keeps the old rules.
+    var wide = id === "screen-map" || id === "screen-insights" || id === "screen-features" || id === "screen-connections";
+    $("main").classList.toggle("wide", wide);
+    $("brand").classList.toggle("hidden", wide);
   }
 
   function authFetch(path, method, body, token) {
@@ -396,6 +470,7 @@
     lastMap = null;
     prevStates = null;
     expandedLegKey = null;
+    refLegKey = null;
     currentEngineCode = null;
     callerOperator = false;
     operatorMode = false;
@@ -523,6 +598,10 @@
     lastMap = null;
     prevStates = null;
     expandedLegKey = null;
+    refLegKey = null;
+    $("leg-search").value = "";
+    $("leg-search-note").classList.add("hidden");
+    syncSearchUI();
     mapSpells = null;
     mapEvents = null;
     show("screen-map");
@@ -653,6 +732,17 @@
     $("map-title").textContent = (engine.display_name || "Your AI Engine") + (operatorMode && engine.engine_code ? " · " + engine.engine_code : "");
     $("map-status").textContent = engine.status === "building" ? "Your engine is being built. Its parts will appear here as they come online." :
       engine.status === "paused" ? "Your engine is paused right now." : "";
+    // Purpose subtitle (Phase 10): rendered only when the payload
+    // carries one; an engine without a recorded purpose shows nothing
+    // here, never a placeholder.
+    var purposeEl = $("map-purpose");
+    if (typeof engine.purpose === "string" && engine.purpose.trim()) {
+      purposeEl.textContent = "Purpose: " + engine.purpose;
+      purposeEl.classList.remove("hidden");
+    } else {
+      purposeEl.textContent = "";
+      purposeEl.classList.add("hidden");
+    }
     setFresh("Polling · Updated " + fmtTime(map.generated_at), false);
 
     var legs = map.legs || [];
@@ -662,6 +752,8 @@
     // The expanded widget survives poll rebuilds, but not the leg itself:
     // if the expanded leg is gone from this payload, nothing is expanded.
     if (expandedLegKey && !stateOf.hasOwnProperty(expandedLegKey)) expandedLegKey = null;
+    // Same discipline for the search reference highlight (Phase 10).
+    if (refLegKey && !stateOf.hasOwnProperty(refLegKey)) refLegKey = null;
 
     // Wires
     var svg = $("wires");
@@ -675,9 +767,15 @@
       line.setAttribute("x2", b.x * 1000); line.setAttribute("y2", b.y * 620);
       // While one widget is expanded, its wires take the active treatment
       // and every other wire dims; with nothing expanded the state rules
-      // below apply exactly as before.
-      if (expandedLegKey && (c.from_leg_key === expandedLegKey || c.to_leg_key === expandedLegKey)) line.setAttribute("class", "wire-active");
-      else if (expandedLegKey) line.setAttribute("class", "wire-dim");
+      // below apply exactly as before. The Phase 10 reference highlight
+      // layers on top without disturbing either: a wire touching the
+      // marked leg goes violet, the expanded leg's wires keep their
+      // spotlight, and any remaining wire dims while either mark is set.
+      var touchesRef = !!refLegKey && (c.from_leg_key === refLegKey || c.to_leg_key === refLegKey);
+      var touchesExp = !!expandedLegKey && (c.from_leg_key === expandedLegKey || c.to_leg_key === expandedLegKey);
+      if (touchesRef) line.setAttribute("class", "wire-ref");
+      else if (touchesExp) line.setAttribute("class", "wire-active");
+      else if (refLegKey || expandedLegKey) line.setAttribute("class", "wire-dim");
       else if (stateOf[c.from_leg_key] === "active" && stateOf[c.to_leg_key] === "active") line.setAttribute("class", "wire-active");
       else if (stateOf[c.from_leg_key] === "stopped" || stateOf[c.to_leg_key] === "stopped") line.setAttribute("class", "wire-dim");
       svg.appendChild(line);
@@ -700,7 +798,11 @@
       newStates[leg.leg_key] = st;
       var isExpanded = expandedLegKey === leg.leg_key;
       var node = document.createElement("div");
-      node.className = "leg st-" + st + (isExpanded ? " expanded" : " widget");
+      // The reference classes are additive: the marked leg carries
+      // leg-ref, every other widget dims while a mark is set, and the
+      // expand/collapse classes are exactly as before.
+      node.className = "leg st-" + st + (isExpanded ? " expanded" : " widget") +
+        (refLegKey === leg.leg_key ? " leg-ref" : (refLegKey ? " leg-dimmed" : ""));
       node.style.left = (pos[leg.leg_key].x * 100) + "%";
       node.style.top = (pos[leg.leg_key].y * 100) + "%";
       var marker = document.createElement("span");
@@ -754,6 +856,15 @@
       }
     });
     prevStates = newStates;
+    // The search datalist tracks the legs on this map (Phase 10).
+    var dl = $("leg-list");
+    dl.innerHTML = "";
+    legs.forEach(function (leg) {
+      var opt = document.createElement("option");
+      opt.value = leg.display_name || leg.leg_key;
+      dl.appendChild(opt);
+    });
+    syncSearchUI();
     renderStatusBar();
   }
 
@@ -1181,12 +1292,158 @@
   }
   // === END BLOCKER SCAN ===
 
+  // === ENGINE BANKS (pure; exercised by phase10-banks/test-phase10.mjs) ===
+  // Phase 10 derivations: the leg search matcher, the Hub and
+  // Calibration status indicators, and the Connections Bank aggregation.
+  // Everything here reads the map payload alone. The indicators state
+  // their evidence in `detail` (which leg, how fresh, what cadence), so
+  // the word is never the only thing shown. The connections aggregation
+  // renders only what a leg's config records: an entry with no name is
+  // skipped, and a status that is not exactly "connected" or
+  // "not_connected" normalizes to null, which renders with NO status
+  // chip rather than a guessed one. internal_note is never read.
+  var HUB_LEG_TYPES = { coordination_hub: 1, command_queue: 1, snapshot: 1, lane_m: 1, coordinator: 1 };
+  var CONNECTIONS_EMPTY_TEXT = "No external connections are recorded for this engine yet.";
+
+  // Chip / text classes for an indicator tone, reusing the shell palette.
+  function indChipClass(tone) {
+    return tone === "green" ? "h-healthy" : tone === "amber" ? "h-strained" : tone === "red" ? "h-attention" : "";
+  }
+  function indTextClass(tone) {
+    return tone === "green" ? "ok-green" : tone === "amber" ? "ok-amber" : tone === "red" ? "ok-red" : "ok-muted";
+  }
+
+  // Search matcher: an exact display_name match wins; otherwise a
+  // case-insensitive substring that matches exactly one leg. Anything
+  // else (no match, an ambiguous substring, an empty query) is null.
+  function matchLeg(legs, query) {
+    var q = String(query || "").trim().toLowerCase();
+    if (!q) return null;
+    legs = legs || [];
+    var exact = legs.filter(function (l) {
+      return String(l.display_name || "").trim().toLowerCase() === q;
+    });
+    if (exact.length === 1) return exact[0].leg_key;
+    if (exact.length > 1) return null;
+    var sub = legs.filter(function (l) {
+      return String(l.display_name || "").toLowerCase().indexOf(q) !== -1;
+    });
+    return sub.length === 1 ? sub[0].leg_key : null;
+  }
+
+  // Hub status: is this engine's coordination layer alive right now?
+  // A bugged coordination leg outranks everything (a leg can be active
+  // while another is bugged; the fault is what Hayden acts on). Then an
+  // active leg, then an all-stopped layer, then freshness of the
+  // freshest sign of life against the tightest recorded cadence. With
+  // no cadence on any coordination leg, an hourly reference cadence
+  // stands in and the detail line says so.
+  function hubStatus(map, nowMs) {
+    var legs = ((map && map.legs) || []).filter(function (l) { return !!HUB_LEG_TYPES[l.leg_type]; });
+    if (!legs.length) return { word: "Missing", tone: "red", detail: "This engine has no coordination leg." };
+    function st(l) { return l.state ? l.state.state : "idle"; }
+    var bugged = legs.filter(function (l) { return st(l) === "bugged"; });
+    if (bugged.length) {
+      return { word: "Needs attention", tone: "red", detail: legNameOf(bugged[0]) + " reported a fault." };
+    }
+    var active = legs.filter(function (l) { return st(l) === "active"; });
+    if (active.length) {
+      return { word: "Coordinating now", tone: "green", detail: legNameOf(active[0]) + " is active right now." };
+    }
+    if (legs.every(function (l) { return st(l) === "stopped"; })) {
+      return { word: "Stopped", tone: "grey", detail: "Every coordination leg is stopped." };
+    }
+    var cadence = null;
+    legs.forEach(function (l) {
+      if (typeof l.expected_cadence_seconds === "number" && l.expected_cadence_seconds > 0) {
+        if (cadence === null || l.expected_cadence_seconds < cadence) cadence = l.expected_cadence_seconds;
+      }
+    });
+    var fallback = cadence === null;
+    if (fallback) cadence = 3600;
+    var cadenceText = fallback ? "hourly reference cadence" : fmtDuration(cadence * 1000) + " cadence";
+    var freshLeg = null, freshMs = null;
+    legs.forEach(function (l) {
+      var ms = blockerLifeMs(l);
+      if (ms !== null && (freshMs === null || ms > freshMs)) { freshMs = ms; freshLeg = l; }
+    });
+    if (freshMs === null) {
+      return { word: "Stale", tone: "amber", detail: "No sign of life from the coordination legs yet." };
+    }
+    var ageMs = Math.max(0, nowMs - freshMs);
+    var ageText2 = fmtDuration(ageMs) + " ago";
+    if (ageMs <= cadence * 1000) {
+      return { word: "Coordinating now", tone: "green", detail: legNameOf(freshLeg) + " checked in " + ageText2 + ", inside its " + cadenceText + "." };
+    }
+    if (ageMs <= 2 * cadence * 1000) {
+      return { word: "Coordinated", tone: "green", detail: legNameOf(freshLeg) + " last checked in " + ageText2 + ", within twice its " + cadenceText + "." };
+    }
+    return { word: "Stale", tone: "amber", detail: legNameOf(freshLeg) + " last checked in " + ageText2 + ", past twice its " + cadenceText + "." };
+  }
+
+  // Calibration status: is the calibration leg present, working, or in
+  // trouble? Active outranks trouble per Hayden's ordering; a leg at
+  // rest (idle, finished, paused) reads as calibrated.
+  function calibrationStatus(map, nowMs) {
+    var legs = ((map && map.legs) || []).filter(function (l) { return l.leg_type === "calibration"; });
+    if (!legs.length) return { word: "Missing", tone: "red", detail: "This engine has no calibration leg." };
+    function st(l) { return l.state ? l.state.state : "idle"; }
+    var active = legs.filter(function (l) { return st(l) === "active"; });
+    if (active.length) {
+      return { word: "Recalibrating now", tone: "green", detail: legNameOf(active[0]) + " is recalibrating right now." };
+    }
+    var trouble = legs.filter(function (l) { return st(l) === "bugged" || st(l) === "stuck"; });
+    if (trouble.length) {
+      return {
+        word: "Needs attention", tone: "red",
+        detail: legNameOf(trouble[0]) + (st(trouble[0]) === "bugged" ? " reported a fault." : " is stuck.")
+      };
+    }
+    var queued = legs.filter(function (l) { return st(l) === "queued"; });
+    if (queued.length) {
+      return { word: "Queued", tone: "amber", detail: legNameOf(queued[0]) + " is queued to recalibrate." };
+    }
+    var l0 = legs[0];
+    var lifeMs = blockerLifeMs(l0);
+    var detail = legNameOf(l0) + " is calibrated and at rest (" + st(l0) + ")";
+    if (lifeMs !== null) detail += "; last movement " + fmtDuration(Math.max(0, nowMs - lifeMs)) + " ago";
+    return { word: "Calibrated", tone: "green", detail: detail + "." };
+  }
+
+  // Connections Bank, group 1: every config.connections entry across
+  // the engine's legs, in leg order. Status normalizes to exactly
+  // "connected", "not_connected", or null (unknown: render no chip).
+  function aggregateConnections(map) {
+    var out = [];
+    ((map && map.legs) || []).forEach(function (leg) {
+      var conns = leg.config && Array.isArray(leg.config.connections) ? leg.config.connections : [];
+      conns.forEach(function (c) {
+        if (!c || typeof c.name !== "string" || !c.name.trim()) return;
+        out.push({
+          name: c.name,
+          kind: typeof c.kind === "string" && c.kind ? c.kind : null,
+          detail: typeof c.detail === "string" && c.detail ? c.detail : null,
+          status: c.status === "connected" ? "connected" : (c.status === "not_connected" ? "not_connected" : null),
+          leg_key: leg.leg_key
+        });
+      });
+    });
+    return out;
+  }
+  // === END ENGINE BANKS ===
+
   // The status bar under #map-status: sentence, runtime chip, health
   // chip. Recomputed on every map render from the live payload plus the
   // spell math; elapsed figures are measured at render time.
   function renderStatusBar() {
     var bar = $("map-livebar");
-    if (!lastMap) { bar.classList.add("hidden"); $("map-blockerbar").classList.add("hidden"); return; }
+    if (!lastMap) {
+      bar.classList.add("hidden");
+      $("map-blockerbar").classList.add("hidden");
+      $("map-indrow").classList.add("hidden");
+      $("map-searchrow").classList.add("hidden");
+      return;
+    }
     var legs = lastMap.legs || [];
     var engine = lastMap.engine || {};
     var now = Date.now();
@@ -1205,6 +1462,64 @@
     hEl.className = "chip" + (health.cls ? " " + health.cls : "");
     bar.classList.remove("hidden");
     renderBlockerBar();
+    renderIndicators();
+    $("map-searchrow").classList.remove("hidden");
+  }
+
+  // The Hub / Calibration indicator row (Phase 10): two chips under the
+  // blocker bar, recomputed on every render from the map payload alone.
+  // The derivations (and their evidence lines, shown in Engine
+  // Insights) live in the ENGINE BANKS block.
+  function renderIndicators() {
+    var row = $("map-indrow");
+    if (!lastMap) { row.classList.add("hidden"); return; }
+    var now = Date.now();
+    var hub = hubStatus(lastMap, now);
+    var hubChip = $("chip-hub");
+    hubChip.textContent = hub.word;
+    hubChip.className = "chip" + (indChipClass(hub.tone) ? " " + indChipClass(hub.tone) : "");
+    var cal = calibrationStatus(lastMap, now);
+    var calChip = $("chip-calib");
+    calChip.textContent = cal.word;
+    calChip.className = "chip" + (indChipClass(cal.tone) ? " " + indChipClass(cal.tone) : "");
+    row.classList.remove("hidden");
+  }
+
+  // Leg search (Phase 10): typing a leg's name marks it with the violet
+  // reference highlight. A match while typing applies at once; the
+  // "No leg matches" note waits for the committed value (a datalist
+  // pick or Enter), so partial typing never flashes it. Clearing the
+  // input or the Clear button restores the map exactly.
+  function syncSearchUI() {
+    $("leg-search-clear").classList.toggle("hidden", !refLegKey);
+  }
+
+  function applyLegSearch(commit) {
+    var q = $("leg-search").value.trim();
+    if (!q) {
+      if (refLegKey) { refLegKey = null; if (lastMap) renderMap(lastMap, false); }
+      $("leg-search-note").classList.add("hidden");
+      syncSearchUI();
+      return;
+    }
+    var key = lastMap ? matchLeg(lastMap.legs || [], q) : null;
+    if (key) {
+      refLegKey = key;
+      $("leg-search-note").classList.add("hidden");
+      if (lastMap) renderMap(lastMap, false);
+    } else if (commit) {
+      // No highlight change on a miss; the note is the only response.
+      $("leg-search-note").classList.remove("hidden");
+    }
+    syncSearchUI();
+  }
+
+  function clearLegSearch() {
+    $("leg-search").value = "";
+    refLegKey = null;
+    $("leg-search-note").classList.add("hidden");
+    syncSearchUI();
+    if (lastMap) renderMap(lastMap, false);
   }
 
   // The blocker line directly under the status bar (Phase 9): the
@@ -1757,6 +2072,26 @@
       hline.appendChild(hb);
     }
     nowCard.appendChild(hline);
+    // Hub and Calibration indicators (Phase 10): the same derivations
+    // as the map header chips, here with the one-line evidence behind
+    // each word (which leg, how fresh, what cadence), never the word
+    // alone.
+    [["Hub", hubStatus(map, now)], ["Calibration", calibrationStatus(map, now)]].forEach(function (pair) {
+      var line = document.createElement("p");
+      line.className = "note";
+      line.style.margin = "0 0 4px";
+      line.appendChild(document.createTextNode(pair[0] + ": "));
+      var w = document.createElement("span");
+      w.textContent = pair[1].word;
+      w.style.fontWeight = "600";
+      w.className = indTextClass(pair[1].tone);
+      line.appendChild(w);
+      var d = document.createElement("span");
+      d.className = "ok-muted";
+      d.textContent = " · " + pair[1].detail;
+      line.appendChild(d);
+      nowCard.appendChild(line);
+    });
     if (spells.currentSpells.length) {
       var headers = ["Leg", "State", "Running for", "Vs average"];
       if (callerOperator) { headers.push("Client"); headers.push("DEL"); }
@@ -1850,10 +2185,183 @@
     body.appendChild(totals);
   }
 
+  // === FEATURE BANK + CONNECTIONS BANK (Phase 10) ===
+  // Both banks are open-time snapshots of the last good map payload,
+  // labeled with that map's generated_at; they do not poll. Back
+  // returns through openMap, which reloads the map fresh.
+  function bankTitle(map) {
+    var engine = (map && map.engine) || {};
+    return (engine.display_name || "Your AI Engine") + (operatorMode && engine.engine_code ? " · " + engine.engine_code : "");
+  }
+
+  function openFeatures() {
+    stopPolling();
+    stopDeliveryPolling();
+    stopInsightsPolling();
+    show("screen-features");
+    renderFeatures();
+  }
+
+  function renderFeatures() {
+    var map = lastMap;
+    var engine = (map && map.engine) || {};
+    $("features-title").textContent = bankTitle(map);
+    var legs = ((map && map.legs) || []).slice().sort(function (a, b) {
+      return (a.sort_order || 0) - (b.sort_order || 0);
+    });
+    $("features-data").textContent = legs.length + (legs.length === 1 ? " feature" : " features") +
+      (map && map.generated_at ? " · as of " + fmtTime(map.generated_at) : "");
+    var list = $("features-list");
+    list.innerHTML = "";
+    var card = document.createElement("div");
+    card.className = "card";
+    if (!legs.length) {
+      var empty = document.createElement("p");
+      empty.className = "note";
+      empty.textContent = "No features are recorded for this engine yet.";
+      card.appendChild(empty);
+    }
+    legs.forEach(function (leg) {
+      var st = leg.state ? leg.state.state : "idle";
+      var row = document.createElement("div");
+      row.className = "row";
+      var col = document.createElement("div");
+      col.className = "col";
+      var name = document.createElement("div");
+      name.textContent = leg.display_name || leg.leg_key;
+      col.appendChild(name);
+      if (leg.summary) {
+        var sum = document.createElement("div");
+        sum.className = "sub2";
+        sum.textContent = leg.summary;
+        col.appendChild(sum);
+      }
+      if (leg.leg_type) {
+        var type = document.createElement("div");
+        type.className = "sub2";
+        type.textContent = leg.leg_type;
+        col.appendChild(type);
+      }
+      var chip = document.createElement("span");
+      chip.className = "stchip st-" + st;
+      chip.textContent = st;
+      row.appendChild(col);
+      row.appendChild(chip);
+      card.appendChild(row);
+    });
+    list.appendChild(card);
+  }
+
+  function openConnections() {
+    stopPolling();
+    stopDeliveryPolling();
+    stopInsightsPolling();
+    show("screen-connections");
+    renderConnections();
+  }
+
+  function renderConnections() {
+    var map = lastMap;
+    $("connections-title").textContent = bankTitle(map);
+    $("connections-data").textContent = map && map.generated_at ? "As of " + fmtTime(map.generated_at) : "";
+    var body = $("connections-body");
+    body.innerHTML = "";
+    var nameOf = {};
+    ((map && map.legs) || []).forEach(function (l) { nameOf[l.leg_key] = l.display_name || l.leg_key; });
+    function nm(key) { return nameOf[key] || key; }
+
+    // Group 1: external connections recorded in leg config. A status
+    // chip appears only for the two known status values; an entry with
+    // an unknown or missing status renders name-only.
+    var g1 = sectionCard("Connected accounts, apps and platforms");
+    var entries = aggregateConnections(map);
+    if (!entries.length) {
+      var none = document.createElement("p");
+      none.className = "note";
+      none.style.marginTop = "8px";
+      none.textContent = CONNECTIONS_EMPTY_TEXT;
+      g1.appendChild(none);
+    }
+    entries.forEach(function (e) {
+      var row = document.createElement("div");
+      row.className = "row";
+      var col = document.createElement("div");
+      col.className = "col";
+      var name = document.createElement("div");
+      name.textContent = e.name;
+      col.appendChild(name);
+      if (e.kind) {
+        var kind = document.createElement("div");
+        kind.className = "sub2";
+        kind.textContent = e.kind;
+        col.appendChild(kind);
+      }
+      if (e.detail) {
+        var det = document.createElement("div");
+        det.className = "sub2";
+        det.textContent = e.detail;
+        col.appendChild(det);
+      }
+      row.appendChild(col);
+      if (e.status) {
+        var chip = document.createElement("span");
+        chip.className = "chip" + (e.status === "connected" ? " h-healthy" : " h-attention");
+        chip.style.marginLeft = "0";
+        chip.textContent = e.status === "connected" ? "Connected" : "Not connected";
+        row.appendChild(chip);
+      }
+      g1.appendChild(row);
+    });
+    body.appendChild(g1);
+
+    // Group 2: the engine's own wiring, leg to leg.
+    var g2 = sectionCard("Engine wiring");
+    var wires = (map && map.connections) || [];
+    var count = document.createElement("p");
+    count.className = "note";
+    count.style.marginTop = "8px";
+    count.textContent = wires.length + (wires.length === 1 ? " connection" : " connections");
+    g2.appendChild(count);
+    if (!wires.length) {
+      var none2 = document.createElement("p");
+      none2.className = "note";
+      none2.textContent = "No wiring is recorded for this engine.";
+      g2.appendChild(none2);
+    }
+    wires.forEach(function (c) {
+      var row = document.createElement("div");
+      row.className = "row";
+      var col = document.createElement("div");
+      col.className = "col";
+      var line = document.createElement("div");
+      line.textContent = nm(c.from_leg_key) + " → " + nm(c.to_leg_key);
+      col.appendChild(line);
+      var parts = [];
+      if (c.connection_type) parts.push(c.connection_type);
+      if (c.label) parts.push(c.label);
+      if (parts.length) {
+        var sub = document.createElement("div");
+        sub.className = "sub2";
+        sub.textContent = parts.join(" · ");
+        col.appendChild(sub);
+      }
+      row.appendChild(col);
+      g2.appendChild(row);
+    });
+    body.appendChild(g2);
+  }
+
   $("map-delivery").addEventListener("click", openDelivery);
   $("delivery-back").addEventListener("click", function () { stopDeliveryPolling(); openMap(currentEngineCode); });
   $("map-insights").addEventListener("click", openInsights);
   $("insights-back").addEventListener("click", function () { stopInsightsPolling(); openMap(currentEngineCode); });
+  $("map-features").addEventListener("click", openFeatures);
+  $("features-back").addEventListener("click", function () { openMap(currentEngineCode); });
+  $("map-connections").addEventListener("click", openConnections);
+  $("connections-back").addEventListener("click", function () { openMap(currentEngineCode); });
+  $("leg-search").addEventListener("input", function () { applyLegSearch(false); });
+  $("leg-search").addEventListener("change", function () { applyLegSearch(true); });
+  $("leg-search-clear").addEventListener("click", clearLegSearch);
 
   // Password Show/Hide toggles (canonical standard: every password field).
   document.querySelectorAll("[data-toggle]").forEach(function (btn) {
@@ -1915,7 +2423,7 @@
     }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
   });
 
-  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout"].forEach(function (id) {
+  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout", "features-signout", "connections-signout"].forEach(function (id) {
     $(id).addEventListener("click", signOut);
   });
   $("map-back").addEventListener("click", function () { stopPolling(); showPicker(); });
