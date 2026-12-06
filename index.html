@@ -263,8 +263,14 @@
   }
 
   function engineFetch(path, token) {
+    // No apikey header here: the engine function's CORS allow-headers does
+    // not list apikey, so a browser preflight carrying it gets blocked and
+    // the fetch rejects before it leaves the browser (found live Dec 6,
+    // 2026, Hayden's first sign-in). The gateway passes the request on the
+    // Authorization bearer alone (verify_jwt is off for this function and
+    // it does its own token check), proven by live probe the same day.
     return fetch(API + path, {
-      headers: { "apikey": PUBLISHABLE_KEY, "Authorization": "Bearer " + token }
+      headers: { "Authorization": "Bearer " + token }
     }).then(function (r) {
       return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }, function () { return { ok: r.ok, status: r.status, body: {} }; });
     });
