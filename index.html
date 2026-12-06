@@ -109,6 +109,30 @@
   .dgroup ul { margin: 0; padding-left: 16px; }
   .dgroup li { font-size: 13.5px; line-height: 1.55; color: #eef2f7; }
   .dgroup li .when { color: #7186a3; font-size: 12px; }
+
+  /* Status bar + Engine Insights (Phase 8, Hayden Dec 6, 2026). The bar
+     sits in the map header under #map-status: a template-generated status
+     sentence plus a runtime chip and a health chip. Colors reuse the
+     shell palette: gold active, green healthy, amber strained/over,
+     red needs-attention/overtime, muted for neutral. */
+  .livebar { font-size: 13px; color: #cfe0f4; line-height: 1.6; margin-top: 6px; max-width: 640px; }
+  .livebar .ls-label { color: #9fb0c3; font-weight: 600; }
+  .chip { display: inline-block; font-size: 11.5px; border-radius: 999px; padding: 1px 8px; margin-left: 8px; border: 1px solid #2c3f5e; color: #9fb0c3; white-space: nowrap; vertical-align: 1px; }
+  .chip.h-healthy { color: #43d17c; border-color: #43d17c; }
+  .chip.h-strained { color: #f5b04b; border-color: #f59e0b; }
+  .chip.h-attention { color: #ff8d87; border-color: #f0564f; }
+  .chip.r-over { color: #f5b04b; border-color: #f59e0b; }
+  .chip.r-overtime { color: #ff8d87; border-color: #f0564f; }
+  .lsentence { font-size: 14px; line-height: 1.55; margin: 0 0 8px; }
+  .ok-green { color: #43d17c; }
+  .ok-amber { color: #f5b04b; }
+  .ok-red { color: #ff8d87; }
+  .ok-muted { color: #9fb0c3; }
+  .itable { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .itable th { text-align: left; color: #7186a3; font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; padding: 6px 10px 6px 0; border-bottom: 1px solid #22314d; white-space: nowrap; }
+  .itable td { padding: 7px 10px 7px 0; border-bottom: 1px solid #1b2942; color: #eef2f7; vertical-align: top; }
+  .itable tr:last-child td { border-bottom: 0; }
+  .itablewrap { overflow-x: auto; }
 </style>
 </head>
 <body>
@@ -184,6 +208,10 @@
       <div>
         <h1 id="map-title">Your AI Engine</h1>
         <p class="note" id="map-status" style="margin:2px 0 0"></p>
+        <div class="livebar hidden" id="map-livebar">
+          <span class="ls-label">Status:</span>
+          <span id="map-live-sentence"></span><span class="chip hidden" id="chip-runtime"></span><span class="chip hidden" id="chip-health"></span>
+        </div>
       </div>
       <div class="fresh" id="map-fresh"><span class="dot"></span><span id="map-fresh-text">Loading...</span></div>
     </div>
@@ -194,6 +222,7 @@
     <div class="map-actions">
       <button class="ghost hidden" id="map-back" type="button">All engines</button>
       <button class="ghost hidden" id="map-delivery" type="button">Client delivery</button>
+      <button class="ghost" id="map-insights" type="button">Engine Insights</button>
       <button class="ghost" id="map-signout" type="button">Sign out</button>
     </div>
   </section>
@@ -213,6 +242,24 @@
     <div class="map-actions">
       <button class="ghost" id="delivery-back" type="button">Back to engine map</button>
       <button class="ghost" id="delivery-signout" type="button">Sign out</button>
+    </div>
+  </section>
+
+  <!-- Engine Insights (Phase 8). Spell math over this engine's own event
+       stream plus its live map payload; every figure is derived on the
+       client from those two reads, nothing is stored or invented. -->
+  <section id="screen-insights" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1 id="insights-title">Your AI Engine</h1>
+        <p class="note" id="insights-data" style="margin:2px 0 0"></p>
+      </div>
+      <div class="fresh" id="insights-fresh"><span class="dot"></span><span id="insights-fresh-text">Loading...</span></div>
+    </div>
+    <div id="insights-body" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="insights-back" type="button">Back to engine map</button>
+      <button class="ghost" id="insights-signout" type="button">Sign out</button>
     </div>
   </section>
 </main>
@@ -251,17 +298,30 @@
   var deliveryLastGoodAt = null;   // ISO time of the last good delivery render
   var deliveryTruncated = false;   // event history exceeded the pull cap
 
+  // Phase 8 (status bar + Engine Insights). The map keeps the spell math
+  // for its own engine, refreshed from the events feed alongside the map
+  // poll; the Insights screen keeps its own last-good render and timer,
+  // mirroring the delivery view's pattern.
+  var mapEventsFetching = false;
+  var mapSpells = null;            // computeSpells result for the open engine
+  var insightsTimer = null;
+  var insightsFetching = false;
+  var insightsLastGoodAt = null;   // ISO time of the last good insights render
+  var insightsDataLine = "";       // last good insights data line, for failures
+
   function $(id) { return document.getElementById(id); }
   function saveSession(s) { try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch (e) {} }
   function loadSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
   function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
 
   function show(id) {
-    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery"].forEach(function (s) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights"].forEach(function (s) {
       $(s).classList.toggle("hidden", s !== id);
     });
-    $("main").classList.toggle("wide", id === "screen-map");
-    $("brand").classList.toggle("hidden", id === "screen-map");
+    // Insights carries wide tables, so it takes the map's wide frame and
+    // hidden brand, like the map; every other screen keeps the old rules.
+    $("main").classList.toggle("wide", id === "screen-map" || id === "screen-insights");
+    $("brand").classList.toggle("hidden", id === "screen-map" || id === "screen-insights");
   }
 
   function authFetch(path, method, body, token) {
@@ -318,6 +378,7 @@
   function signOut() {
     stopPolling();
     stopDeliveryPolling();
+    stopInsightsPolling();
     session = null;
     lastMap = null;
     prevStates = null;
@@ -326,6 +387,9 @@
     callerOperator = false;
     operatorMode = false;
     deliveryLastGoodAt = null;
+    mapSpells = null;
+    insightsLastGoodAt = null;
+    insightsDataLine = "";
     clearSession();
     $("login-msg").textContent = "";
     show("screen-login");
@@ -440,10 +504,12 @@
 
   function openMap(engineCode) {
     stopDeliveryPolling();
+    stopInsightsPolling();
     currentEngineCode = engineCode;
     lastMap = null;
     prevStates = null;
     expandedLegKey = null;
+    mapSpells = null;
     show("screen-map");
     $("map-back").classList.toggle("hidden", enginesCache.length < 2 && !operatorMode);
     // The Client delivery entry exists only on an internal engine's map,
@@ -467,7 +533,7 @@
     refreshing = true;
     engineCall("/" + encodeURIComponent(currentEngineCode) + "/map").then(function (res) {
       refreshing = false;
-      if (res.ok) { renderMap(res.body, first); return; }
+      if (res.ok) { renderMap(res.body, first); refreshMapEvents(); return; }
       if (res.status === 401) { stopPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
       if (res.status === 404 || res.status === 501) { stopPolling(); show("screen-empty"); return; }
       // 429 / 500 / anything else: keep the last good map and say so honestly.
@@ -673,6 +739,291 @@
       }
     });
     prevStates = newStates;
+    renderStatusBar();
+  }
+
+  // === SPELL MATH (pure; exercised by phase8-insights/test-spells.mjs) ===
+  // Phase 8 derivations over an engine's event stream and its map legs.
+  // A spell is one continuous run in the "active" state: it starts at an
+  // event with state "active" whose previous_state is not "active" (or
+  // at the leg's first event when that event is active), and it ends at
+  // the next event on the same leg whose state is not "active". A spell
+  // still open ends at now. Completed spells feed the averages; an
+  // average is only reported once at least MIN_SPELLS_FOR_AVG completed
+  // spells exist in its scope, otherwise callers render the honest
+  // not-enough-history placeholder. Nothing here reads internal_note or
+  // invents activity: every figure traces to a recorded event.
+  var MIN_SPELLS_FOR_AVG = 3;
+
+  // One duration formatter for the whole shell (status bar, insights
+  // tables): compact, minute precision. 12m, 2h 14m, 1d 3h.
+  function fmtDuration(ms) {
+    if (ms == null || isNaN(ms)) return "-";
+    var mins = Math.floor(Math.max(0, ms) / 60000);
+    if (mins < 1) return "<1m";
+    if (mins < 60) return mins + "m";
+    var hrs = Math.floor(mins / 60);
+    var remMin = mins % 60;
+    if (hrs < 24) return remMin ? hrs + "h " + remMin + "m" : hrs + "h";
+    var days = Math.floor(hrs / 24);
+    var remHrs = hrs % 24;
+    return remHrs ? days + "d " + remHrs + "h" : days + "d";
+  }
+
+  function meanOrNull(durations) {
+    if (!durations || durations.length < MIN_SPELLS_FOR_AVG) return null;
+    var sum = 0;
+    durations.forEach(function (d) { sum += d; });
+    return sum / durations.length;
+  }
+
+  // A current spell against the engine average: within at or under the
+  // average, over above it, overtime above twice it. Null when there is
+  // no average to judge against.
+  function spellVsAverage(elapsedMs, engineAvgMs) {
+    if (engineAvgMs == null) return null;
+    if (elapsedMs > 2 * engineAvgMs) return "overtime";
+    if (elapsedMs > engineAvgMs) return "over";
+    return "within";
+  }
+
+  function computeSpells(events, nowMs) {
+    var perLeg = {};
+    var completedAll = [];
+    function rec(key) {
+      return perLeg[key] || (perLeg[key] = {
+        completedDurations: [], eventCount: 0, lastEventAt: null,
+        openStartMs: null, openEvent: null,
+        runState: null, runStartMs: null, runEvent: null
+      });
+    }
+    (events || []).forEach(function (ev) {
+      if (!ev || !ev.leg_key || !ev.state) return;
+      var t = Date.parse(ev.occurred_at || ev.received_at || "");
+      if (isNaN(t)) return;
+      var r = rec(ev.leg_key);
+      r.eventCount += 1;
+      r.lastEventAt = ev.occurred_at || ev.received_at || null;
+      // Current run of the leg's present state (any state): a new run
+      // starts when the recorded state changes.
+      if (r.runState !== ev.state) { r.runState = ev.state; r.runStartMs = t; r.runEvent = ev; }
+      if (ev.state === "active") {
+        if (r.openStartMs === null) { r.openStartMs = t; r.openEvent = ev; }
+        else if (ev.previous_state !== "active") {
+          // A fresh activation recorded while a spell is somehow still
+          // open (a gap in the stream): close the old spell here rather
+          // than stretching it across the gap.
+          var gapDur = t - r.openStartMs;
+          if (gapDur >= 0) { r.completedDurations.push(gapDur); completedAll.push(gapDur); }
+          r.openStartMs = t; r.openEvent = ev;
+        }
+      } else if (r.openStartMs !== null) {
+        var dur = t - r.openStartMs;
+        if (dur >= 0) { r.completedDurations.push(dur); completedAll.push(dur); }
+        r.openStartMs = null; r.openEvent = null;
+      }
+    });
+    var engineAvgMs = meanOrNull(completedAll);
+    var overAverageCount = 0, overtimeCount = 0;
+    if (engineAvgMs !== null) {
+      completedAll.forEach(function (d) {
+        if (d > 2 * engineAvgMs) overtimeCount += 1;
+        else if (d > engineAvgMs) overAverageCount += 1;
+      });
+    }
+    var busiestLegKey = null, busiestLegCount = 0;
+    var currentSpells = [];
+    Object.keys(perLeg).forEach(function (key) {
+      var r = perLeg[key];
+      r.completedCount = r.completedDurations.length;
+      r.longestCompletedMs = r.completedDurations.length ? Math.max.apply(null, r.completedDurations) : null;
+      r.avgMs = meanOrNull(r.completedDurations);
+      r.currentActive = r.openStartMs !== null ? { startMs: r.openStartMs, startEvent: r.openEvent } : null;
+      r.currentRun = r.runState !== null ? { state: r.runState, startMs: r.runStartMs, startEvent: r.runEvent } : null;
+      if (r.eventCount > busiestLegCount) { busiestLegCount = r.eventCount; busiestLegKey = key; }
+      if (r.currentActive) {
+        currentSpells.push({
+          leg_key: key, startMs: r.currentActive.startMs,
+          elapsedMs: Math.max(0, nowMs - r.currentActive.startMs),
+          startEvent: r.currentActive.startEvent
+        });
+      }
+    });
+    currentSpells.sort(function (a, b) { return b.elapsedMs - a.elapsedMs; });
+    return {
+      perLeg: perLeg,
+      totalEvents: (events || []).length,
+      completedAll: completedAll,
+      engineCompletedCount: completedAll.length,
+      engineAvgMs: engineAvgMs,
+      overAverageCount: overAverageCount,
+      overtimeCount: overtimeCount,
+      busiestLegKey: busiestLegKey,
+      busiestLegCount: busiestLegCount,
+      currentSpells: currentSpells
+    };
+  }
+
+  function legNameOf(leg) { return leg.display_name || leg.leg_key; }
+
+  // "A" / "A and B" / "A and B and <n> more", naming at most maxNamed.
+  function nameList(legs, maxNamed) {
+    var names = (legs || []).map(legNameOf);
+    if (!names.length) return "";
+    if (names.length === 1) return names[0];
+    var head = names.slice(0, maxNamed).join(" and ");
+    var rest = names.length - maxNamed;
+    if (rest > 0) head += " and " + rest + " more";
+    return head;
+  }
+
+  function sentenceCount(text) {
+    var m = String(text).match(/[.!?]/g);
+    return m ? m.length : 0;
+  }
+
+  // The status sentence: template-generated from the map legs only, leg
+  // display names and the legs' own client notes, nothing invented.
+  // Priority: a bugged or stuck leg leads; then active work; then the
+  // queue; then rest.
+  function statusSentence(legs) {
+    legs = legs || [];
+    function st(leg) { return leg.state ? leg.state.state : "idle"; }
+    var attention = legs.filter(function (l) { return st(l) === "bugged"; });
+    if (!attention.length) attention = legs.filter(function (l) { return st(l) === "stuck"; });
+    var active = legs.filter(function (l) { return st(l) === "active"; });
+    var queued = legs.filter(function (l) { return st(l) === "queued"; });
+    if (attention.length) {
+      var s = legNameOf(attention[0]) + " needs attention.";
+      if (active.length) s += " " + nameList(active, 2) + (active.length === 1 ? " is" : " are") + " still working.";
+      return s;
+    }
+    if (active.length) {
+      var s2 = nameList(active, 2) + (active.length === 1 ? " is" : " are") + " working right now.";
+      // The first active leg's own client note rides along as the second
+      // sentence, only when it is short and single-sentence itself, so
+      // the bar never grows past two sentences.
+      for (var i = 0; i < active.length; i++) {
+        var note = active[i].state && active[i].state.note ? String(active[i].state.note).trim() : "";
+        if (note && note.length <= 140 && sentenceCount(note) <= 1) { s2 += " Latest: " + note; break; }
+      }
+      return s2;
+    }
+    if (queued.length) return nameList(queued, 2) + (queued.length === 1 ? " is" : " are") + " queued and waiting.";
+    return "Everything is at rest right now.";
+  }
+
+  // The runtime chip: the longest-running active spell, or the longest
+  // queued run when nothing is active. Bare "Running" / "Queued" when
+  // the spell start is not known yet (events pull still in flight or
+  // failed), never a guessed duration. Color follows the displayed spell
+  // against the engine average; neutral when no average exists.
+  function runtimeChipInfo(legs, spells, engineStatus, nowMs) {
+    if (engineStatus === "paused" || engineStatus === "stopped") return null;
+    legs = legs || [];
+    function st(leg) { return leg.state ? leg.state.state : "idle"; }
+    var avg = spells ? spells.engineAvgMs : null;
+    var active = legs.filter(function (l) { return st(l) === "active"; });
+    if (active.length) {
+      var best = null;
+      active.forEach(function (l) {
+        var rec = spells && spells.perLeg[l.leg_key];
+        if (rec && rec.currentActive) {
+          var el = Math.max(0, nowMs - rec.currentActive.startMs);
+          if (best === null || el > best) best = el;
+        }
+      });
+      if (best === null) return { text: "Running", cls: "" };
+      var rel = spellVsAverage(best, avg);
+      return { text: "Running " + fmtDuration(best), cls: rel === "overtime" ? "r-overtime" : (rel === "over" ? "r-over" : "") };
+    }
+    var queued = legs.filter(function (l) { return st(l) === "queued"; });
+    if (queued.length) {
+      var qBest = null;
+      queued.forEach(function (l) {
+        var rec = spells && spells.perLeg[l.leg_key];
+        if (rec && rec.currentRun && rec.currentRun.state === "queued") {
+          var el = Math.max(0, nowMs - rec.currentRun.startMs);
+          if (qBest === null || el > qBest) qBest = el;
+        }
+      });
+      return { text: qBest === null ? "Queued" : "Queued " + fmtDuration(qBest), cls: "" };
+    }
+    return null;
+  }
+
+  // The health chip: state terms first (a bugged leg, a stuck leg), then
+  // runtime terms against the engine average when an average exists.
+  // historyBuilding flags the unknown-average case for the Insights
+  // screen; the bar itself does not show it.
+  function healthFor(engineStatus, legs, spells, nowMs) {
+    if (engineStatus === "paused") return { word: "Paused", cls: "", historyBuilding: false };
+    if (engineStatus === "stopped") return { word: "Stopped", cls: "", historyBuilding: false };
+    legs = legs || [];
+    function st(leg) { return leg.state ? leg.state.state : "idle"; }
+    var anyBugged = legs.some(function (l) { return st(l) === "bugged"; });
+    var anyStuck = legs.some(function (l) { return st(l) === "stuck"; });
+    var avg = spells ? spells.engineAvgMs : null;
+    var over = false, overtime = false;
+    if (spells && avg !== null) {
+      spells.currentSpells.forEach(function (sp) {
+        var rel = spellVsAverage(sp.elapsedMs, avg);
+        if (rel === "overtime") overtime = true;
+        else if (rel === "over") over = true;
+      });
+    }
+    var historyBuilding = avg === null;
+    if (anyBugged || overtime) return { word: "Needs attention", cls: "h-attention", historyBuilding: historyBuilding };
+    if (anyStuck || over) return { word: "Strained", cls: "h-strained", historyBuilding: historyBuilding };
+    return { word: "Healthy", cls: "h-healthy", historyBuilding: historyBuilding };
+  }
+  // === END SPELL MATH ===
+
+  // The status bar under #map-status: sentence, runtime chip, health
+  // chip. Recomputed on every map render from the live payload plus the
+  // spell math; elapsed figures are measured at render time.
+  function renderStatusBar() {
+    var bar = $("map-livebar");
+    if (!lastMap) { bar.classList.add("hidden"); return; }
+    var legs = lastMap.legs || [];
+    var engine = lastMap.engine || {};
+    var now = Date.now();
+    $("map-live-sentence").textContent = statusSentence(legs);
+    var rt = runtimeChipInfo(legs, mapSpells, engine.status, now);
+    var rtEl = $("chip-runtime");
+    if (rt) {
+      rtEl.textContent = rt.text;
+      rtEl.className = "chip" + (rt.cls ? " " + rt.cls : "");
+    } else {
+      rtEl.className = "chip hidden";
+    }
+    var health = healthFor(engine.status, legs, mapSpells, now);
+    var hEl = $("chip-health");
+    hEl.textContent = health.word;
+    hEl.className = "chip" + (health.cls ? " " + health.cls : "");
+    bar.classList.remove("hidden");
+  }
+
+  // The bar's spell starts come from the engine's event stream. The pull
+  // rides alongside the map poll (guarded, one in flight) and only ever
+  // refreshes the bar; a failed pull keeps the previous spell math, so
+  // the bar degrades to bare "Running" / state-only health, never to a
+  // guessed duration.
+  function refreshMapEvents() {
+    if (!currentEngineCode || mapEventsFetching) return;
+    mapEventsFetching = true;
+    var code = currentEngineCode;
+    fetchEngineEvents(code).then(function (r) {
+      mapEventsFetching = false;
+      if (code !== currentEngineCode) return;
+      mapSpells = computeSpells(r.events, Date.now());
+      if (lastMap) renderStatusBar();
+    }).catch(function (err) {
+      mapEventsFetching = false;
+      if (err && err.status === 401 && code === currentEngineCode) {
+        stopPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again.";
+      }
+    });
   }
 
   // === DELIVERY DERIVATION (pure; exercised by phase6/test-derivation.mjs) ===
@@ -809,7 +1160,7 @@
   }
   // === END DELIVERY DERIVATION ===
 
-  var DELIVERY_EVENT_CAP_PAGES = 10; // 10 pages x 500 = 5,000 events
+  var EVENT_CAP_PAGES = 10; // 10 pages x 500 = 5,000 events
 
   function stopDeliveryPolling() {
     if (deliveryTimer) { clearInterval(deliveryTimer); deliveryTimer = null; }
@@ -833,10 +1184,11 @@
   }
 
   // The events feed answers oldest first behind a forward cursor, and the
-  // derivation needs the whole stream, so page until a short page comes
+  // derivations need the whole stream, so page until a short page comes
   // back or the cap is reached. There is no newest-first read; if the cap
-  // is ever hit the freshness line says so rather than implying currency.
-  function fetchAllEvents(code) {
+  // is ever hit the caller says so rather than implying currency. Shared
+  // by the delivery view, the status bar, and Engine Insights (Phase 8).
+  function fetchEngineEvents(code) {
     var all = [];
     var since = null;
     var pages = 0;
@@ -848,15 +1200,23 @@
         all = all.concat(evs);
         pages += 1;
         var nc = res.body ? res.body.next_cursor : null;
-        if (evs.length >= 500 && nc && nc !== since && pages < DELIVERY_EVENT_CAP_PAGES) {
+        if (evs.length >= 500 && nc && nc !== since && pages < EVENT_CAP_PAGES) {
           since = nc;
           return next();
         }
-        deliveryTruncated = evs.length >= 500 && pages >= DELIVERY_EVENT_CAP_PAGES;
-        return all;
+        return { events: all, truncated: evs.length >= 500 && pages >= EVENT_CAP_PAGES };
       });
     }
     return next();
+  }
+
+  // The delivery view's original pull, kept as a thin wrapper so its
+  // behavior (paging, cap, truncation flag) is exactly as before.
+  function fetchAllEvents(code) {
+    return fetchEngineEvents(code).then(function (r) {
+      deliveryTruncated = r.truncated;
+      return r.events;
+    });
   }
 
   function loadDelivery() {
@@ -1018,8 +1378,238 @@
     return g;
   }
 
+  // === ENGINE INSIGHTS (Phase 8) ===
+  // A read over the same two sources as everything else: the engine's
+  // map (leg names, states, movement timestamps) and its event stream
+  // (the spell math). Recomputed on open and on the map's 30-second
+  // cadence while the screen is open; failures keep the last good render
+  // and say so, exactly like the map and the delivery view.
+  function stopInsightsPolling() {
+    if (insightsTimer) { clearInterval(insightsTimer); insightsTimer = null; }
+  }
+
+  function setInsightsFresh(text, stale) {
+    $("insights-fresh-text").textContent = text;
+    $("insights-fresh").classList.toggle("stale", !!stale);
+  }
+
+  function openInsights() {
+    stopPolling();
+    stopDeliveryPolling();
+    show("screen-insights");
+    var entry = null;
+    enginesCache.forEach(function (e) { if (e.engine_code === currentEngineCode) entry = e; });
+    $("insights-title").textContent = entry ? (entry.display_name || "Your AI Engine") + (operatorMode ? " · " + entry.engine_code : "") : "Your AI Engine";
+    setInsightsFresh("Loading...", false);
+    loadInsights();
+    stopInsightsPolling();
+    insightsTimer = setInterval(loadInsights, POLL_MS);
+  }
+
+  function loadInsights() {
+    if (!currentEngineCode || insightsFetching) return;
+    insightsFetching = true;
+    var code = currentEngineCode;
+    Promise.all([
+      engineCall("/" + encodeURIComponent(code) + "/map"),
+      fetchEngineEvents(code)
+    ]).then(function (rs) {
+      insightsFetching = false;
+      var mapRes = rs[0];
+      if (mapRes.status === 401) { stopInsightsPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (code !== currentEngineCode) return;
+      if (!mapRes.ok) { insightsLoadFailed(); return; }
+      insightsLastGoodAt = new Date().toISOString();
+      renderInsights(mapRes.body, rs[1].events, rs[1].truncated);
+      setInsightsFresh("Polling · Updated " + fmtTime(insightsLastGoodAt), false);
+    }).catch(function (err) {
+      insightsFetching = false;
+      if (err && err.status === 401) { stopInsightsPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (code !== currentEngineCode) return;
+      insightsLoadFailed();
+    });
+  }
+
+  function insightsLoadFailed() {
+    if (insightsLastGoodAt) {
+      setInsightsFresh("Polling · showing the last update from " + fmtTime(insightsLastGoodAt) + ", retrying", true);
+      if (insightsDataLine) $("insights-data").textContent = insightsDataLine + " · refresh failed, showing the last good data";
+    } else {
+      setInsightsFresh("Could not load. Retrying...", true);
+      var body = $("insights-body");
+      body.innerHTML = "";
+      var card = document.createElement("div");
+      card.className = "card";
+      var p = document.createElement("p");
+      p.className = "note";
+      p.textContent = "Insights could not load. Retrying...";
+      card.appendChild(p);
+      body.appendChild(card);
+    }
+  }
+
+  function sectionCard(title) {
+    var card = document.createElement("div");
+    card.className = "card";
+    var s = document.createElement("strong");
+    s.textContent = title;
+    card.appendChild(s);
+    return card;
+  }
+
+  // Cells are plain strings, or { text, cls } for a colored value.
+  function buildTable(headers, rows) {
+    var wrap = document.createElement("div");
+    wrap.className = "itablewrap";
+    wrap.style.marginTop = "10px";
+    var table = document.createElement("table");
+    table.className = "itable";
+    var head = document.createElement("tr");
+    headers.forEach(function (h) {
+      var th = document.createElement("th");
+      th.textContent = h;
+      head.appendChild(th);
+    });
+    table.appendChild(head);
+    rows.forEach(function (cells) {
+      var tr = document.createElement("tr");
+      cells.forEach(function (c) {
+        var td = document.createElement("td");
+        if (c && typeof c === "object") { td.textContent = c.text; if (c.cls) td.className = c.cls; }
+        else td.textContent = c;
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  function renderInsights(map, events, truncated) {
+    var engine = map.engine || {};
+    $("insights-title").textContent = (engine.display_name || "Your AI Engine") + (operatorMode && engine.engine_code ? " · " + engine.engine_code : "");
+    var now = Date.now();
+    var spells = computeSpells(events, now);
+    var avg = spells.engineAvgMs;
+    insightsDataLine = "Based on " + events.length + " recorded events · updated " + fmtTime(insightsLastGoodAt) +
+      (truncated ? " · history capped at 5,000 events" : "");
+    $("insights-data").textContent = insightsDataLine;
+
+    var legs = map.legs || [];
+    var nameOf = {};
+    var stateOf = {};
+    legs.forEach(function (l) {
+      nameOf[l.leg_key] = l.display_name || l.leg_key;
+      stateOf[l.leg_key] = l.state ? l.state.state : "idle";
+    });
+    function nm(key) { return nameOf[key] || key; }
+
+    var body = $("insights-body");
+    body.innerHTML = "";
+
+    // Now: the same generated sentence as the status bar, the health
+    // word, and the spells currently open.
+    var nowCard = sectionCard("Now");
+    var sent = document.createElement("p");
+    sent.className = "lsentence";
+    sent.style.marginTop = "8px";
+    sent.textContent = statusSentence(legs);
+    nowCard.appendChild(sent);
+    var health = healthFor(engine.status, legs, spells, now);
+    var hline = document.createElement("p");
+    hline.className = "note";
+    hline.style.margin = "0 0 4px";
+    hline.appendChild(document.createTextNode("Health: "));
+    var hw = document.createElement("span");
+    hw.textContent = health.word;
+    hw.style.fontWeight = "600";
+    hw.className = health.cls === "h-healthy" ? "ok-green" : health.cls === "h-strained" ? "ok-amber" : health.cls === "h-attention" ? "ok-red" : "ok-muted";
+    hline.appendChild(hw);
+    if (health.historyBuilding) {
+      var hb = document.createElement("span");
+      hb.className = "ok-muted";
+      hb.textContent = " · history building";
+      hline.appendChild(hb);
+    }
+    nowCard.appendChild(hline);
+    if (spells.currentSpells.length) {
+      var headers = ["Leg", "State", "Running for", "Vs average"];
+      if (callerOperator) { headers.push("Client"); headers.push("DEL"); }
+      var rows = spells.currentSpells.map(function (sp) {
+        var rel = spellVsAverage(sp.elapsedMs, avg);
+        var relCell = rel === null ? { text: "-", cls: "ok-muted" }
+          : rel === "overtime" ? { text: "Overtime", cls: "ok-red" }
+          : rel === "over" ? { text: "Over average", cls: "ok-amber" }
+          : { text: "Within average", cls: "ok-green" };
+        var cells = [nm(sp.leg_key), stateOf[sp.leg_key] || "active", fmtDuration(sp.elapsedMs), relCell];
+        if (callerOperator) {
+          // Operator sessions only: the client a spell belongs to, from
+          // the starting event's own metadata, when the stream recorded
+          // it. Client sessions never render metadata names.
+          var md = (sp.startEvent && sp.startEvent.metadata) || {};
+          cells.push(typeof md.client_name === "string" && md.client_name ? md.client_name : "-");
+          cells.push(typeof md.del_id === "string" && md.del_id ? md.del_id : "-");
+        }
+        return cells;
+      });
+      nowCard.appendChild(buildTable(headers, rows));
+    } else {
+      var none = document.createElement("p");
+      none.className = "note";
+      none.textContent = "Nothing is running right now.";
+      nowCard.appendChild(none);
+    }
+    body.appendChild(nowCard);
+
+    // Per-leg: current state and spell, the leg's own averages, and the
+    // last movement the map payload recorded.
+    var legCard = sectionCard("Legs");
+    var legRows = legs.map(function (leg) {
+      var rec = spells.perLeg[leg.leg_key];
+      var st = leg.state ? leg.state.state : "idle";
+      var running = "-";
+      if (st === "active" && rec && rec.currentActive) running = fmtDuration(Math.max(0, now - rec.currentActive.startMs));
+      var lastTouch = leg.state ? (leg.state.heartbeat_at || leg.state.last_received_at) : null;
+      return [
+        leg.display_name || leg.leg_key,
+        st,
+        running,
+        rec && rec.avgMs !== null ? fmtDuration(rec.avgMs) : "not enough history yet",
+        rec ? String(rec.completedCount) : "0",
+        rec && rec.longestCompletedMs !== null ? fmtDuration(rec.longestCompletedMs) : "-",
+        lastTouch ? ageText(lastTouch) : "-"
+      ];
+    });
+    legCard.appendChild(buildTable(["Leg", "State", "Running", "Average runtime", "Spells done", "Longest", "Last movement"], legRows));
+    body.appendChild(legCard);
+
+    // Engine totals over the recorded window.
+    var totals = sectionCard("Engine totals");
+    [
+      ["Recorded events", String(events.length)],
+      ["Completed spells", String(spells.engineCompletedCount)],
+      ["Average runtime", avg !== null ? fmtDuration(avg) : "not enough history yet"],
+      ["Spells over average", avg !== null ? String(spells.overAverageCount) : "-"],
+      ["Overtime spells", avg !== null ? String(spells.overtimeCount) : "-"],
+      ["Busiest leg", spells.busiestLegKey ? nm(spells.busiestLegKey) + " · " + spells.busiestLegCount + (spells.busiestLegCount === 1 ? " event" : " events") : "-"]
+    ].forEach(function (pair) {
+      var row = document.createElement("div");
+      row.className = "row";
+      var a = document.createElement("span");
+      a.textContent = pair[0];
+      var b = document.createElement("span");
+      b.textContent = pair[1];
+      row.appendChild(a);
+      row.appendChild(b);
+      totals.appendChild(row);
+    });
+    body.appendChild(totals);
+  }
+
   $("map-delivery").addEventListener("click", openDelivery);
   $("delivery-back").addEventListener("click", function () { stopDeliveryPolling(); openMap(currentEngineCode); });
+  $("map-insights").addEventListener("click", openInsights);
+  $("insights-back").addEventListener("click", function () { stopInsightsPolling(); openMap(currentEngineCode); });
 
   // Password Show/Hide toggles (canonical standard: every password field).
   document.querySelectorAll("[data-toggle]").forEach(function (btn) {
@@ -1081,7 +1671,7 @@
     }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
   });
 
-  ["picker-signout", "empty-signout", "map-signout", "delivery-signout"].forEach(function (id) {
+  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout"].forEach(function (id) {
     $(id).addEventListener("click", signOut);
   });
   $("map-back").addEventListener("click", function () { stopPolling(); showPicker(); });
