@@ -123,6 +123,15 @@
   .chip.h-attention { color: #ff8d87; border-color: #f0564f; }
   .chip.r-over { color: #f5b04b; border-color: #f59e0b; }
   .chip.r-overtime { color: #ff8d87; border-color: #f0564f; }
+  /* Blocker line (Phase 9, Hayden Dec 6, 2026): sits directly under the
+     status bar and renders only while a blocker exists. The class chip
+     leads, so it carries no left margin; colors are Hayden's three
+     classes: human-gate amber, engine stall red, unknown muted grey. */
+  .blockerbar { font-size: 13px; color: #cfe0f4; line-height: 1.6; margin-top: 4px; max-width: 640px; }
+  .blockerbar .chip { margin-left: 0; margin-right: 8px; }
+  .chip.b-human { color: #f5b04b; border-color: #f59e0b; }
+  .chip.b-stall { color: #ff8d87; border-color: #f0564f; }
+  .chip.b-unknown { color: #9fb0c3; border-color: #5b6b82; }
   .lsentence { font-size: 14px; line-height: 1.55; margin: 0 0 8px; }
   .ok-green { color: #43d17c; }
   .ok-amber { color: #f5b04b; }
@@ -211,6 +220,9 @@
         <div class="livebar hidden" id="map-livebar">
           <span class="ls-label">Status:</span>
           <span id="map-live-sentence"></span><span class="chip hidden" id="chip-runtime"></span><span class="chip hidden" id="chip-health"></span>
+        </div>
+        <div class="blockerbar hidden" id="map-blockerbar">
+          <span class="chip" id="blocker-chip"></span><span id="blocker-text"></span>
         </div>
       </div>
       <div class="fresh" id="map-fresh"><span class="dot"></span><span id="map-fresh-text">Loading...</span></div>
@@ -304,6 +316,7 @@
   // mirroring the delivery view's pattern.
   var mapEventsFetching = false;
   var mapSpells = null;            // computeSpells result for the open engine
+  var mapEvents = null;            // raw events behind mapSpells (Phase 9 blocker evidence); null until the pull lands
   var insightsTimer = null;
   var insightsFetching = false;
   var insightsLastGoodAt = null;   // ISO time of the last good insights render
@@ -388,6 +401,7 @@
     operatorMode = false;
     deliveryLastGoodAt = null;
     mapSpells = null;
+    mapEvents = null;
     insightsLastGoodAt = null;
     insightsDataLine = "";
     clearSession();
@@ -510,6 +524,7 @@
     prevStates = null;
     expandedLegKey = null;
     mapSpells = null;
+    mapEvents = null;
     show("screen-map");
     $("map-back").classList.toggle("hidden", enginesCache.length < 2 && !operatorMode);
     // The Client delivery entry exists only on an internal engine's map,
@@ -979,12 +994,199 @@
   }
   // === END SPELL MATH ===
 
+  // === BLOCKER SCAN (pure; exercised by phase9-blockers/test-blockers.mjs) ===
+  // Phase 9 derivations: which legs are blocked right now, what class of
+  // block it is, and what the record itself says about it. A leg is
+  // blocked when its state is bugged or stuck (kind "state"), when it
+  // has gone quiet past twice its expected cadence while active or
+  // queued (kind "cadence"), or when its open spell runs past twice the
+  // engine average (kind "overtime"); the first matching kind wins and
+  // there is one entry per leg. Classification: "human-gate" when the
+  // evidence points at a person (an event in the current state whose
+  // delivery status reads awaiting, or a note in the record asking for
+  // a person), "engine stall" for a cadence, overtime, or bugged block
+  // with no such signal, "unknown" for the rest. Explanations are
+  // template-built from the evidence only; internal_note is never read.
+  // The optional fifth argument is the operator flag: metadata names
+  // (client_name / del_id) enter an explanation only for an operator
+  // caller, matching how the rest of the shell treats event metadata.
+  // Before the events pull lands (events null), classification runs on
+  // the map payload alone and the metadata signal simply cannot fire.
+  var BLOCKER_NOTE_RE = /awaiting|waiting on|approval|go-ahead|sign-off/i;
+
+  function blockerTsMs(v) {
+    if (!v) return null;
+    var t = Date.parse(v);
+    return isNaN(t) ? null : t;
+  }
+
+  // The leg's last sign of life: the later of its heartbeat and its last
+  // received event, per the map payload.
+  function blockerLifeMs(leg) {
+    var st = leg.state || {};
+    var hb = blockerTsMs(st.heartbeat_at);
+    var lr = blockerTsMs(st.last_received_at);
+    if (hb === null) return lr;
+    if (lr === null) return hb;
+    return Math.max(hb, lr);
+  }
+
+  // One entry's explanation, from its evidence alone. info: { name,
+  // kind, klass, state, elapsedMs, cadenceMultiple, clientName, delId,
+  // operator }. A missing elapsed drops the elapsed clause rather than
+  // guessing at one.
+  function blockerExplanation(info) {
+    var name = info.name;
+    var elapsed = info.elapsedMs !== null && info.elapsedMs !== undefined ? fmtDuration(info.elapsedMs) : null;
+    if (info.klass === "human-gate") {
+      var naming = "";
+      if (info.operator) {
+        if (info.clientName && info.delId) naming = " on " + info.clientName + " (" + info.delId + ")";
+        else if (info.clientName) naming = " on " + info.clientName;
+        else if (info.delId) naming = " on " + info.delId;
+      }
+      return name + " has been waiting" + (elapsed ? " " + elapsed : "") +
+        ". Its last update is holding for a person's go-ahead" + naming + ".";
+    }
+    if (info.klass === "engine stall") {
+      if (info.kind === "cadence") {
+        return name + " has been quiet for " + elapsed + ", about " + info.cadenceMultiple +
+          " times its expected cycle. Nothing in the record shows it waiting on a person.";
+      }
+      if (info.state === "bugged") {
+        return name + " reported a fault" + (elapsed ? " " + elapsed + " ago" : "") + " and has not recovered.";
+      }
+      if (info.kind === "overtime") {
+        return name + " has been running for " + elapsed +
+          ", more than twice this engine's average task time, with no newer update.";
+      }
+    }
+    return name + " stopped progressing" + (elapsed ? " " + elapsed + " ago" : "") +
+      ". The record does not say why.";
+  }
+
+  // The kind in plain words, for the Insights table.
+  function blockerKindLabel(b) {
+    if (b.kind === "cadence") return "quiet past its cycle";
+    if (b.kind === "overtime") return "overtime";
+    return b.state || "state"; // a state block names its state: bugged, stuck
+  }
+
+  // Header priority: a bugged leg first, then a stuck one, then a
+  // cadence block, then overtime; ties go to the longest elapsed.
+  function blockerRank(b) {
+    if (b.state === "bugged") return 0;
+    if (b.state === "stuck") return 1;
+    if (b.kind === "cadence") return 2;
+    return 3;
+  }
+
+  function blockerScan(map, events, spells, nowMs, operator) {
+    var legs = (map && map.legs) || [];
+    var avg = spells ? spells.engineAvgMs : null;
+    var out = [];
+    legs.forEach(function (leg) {
+      var st = leg.state || null;
+      var state = st ? st.state : "idle";
+      var stateStartMs = st ? blockerTsMs(st.since) : null;
+      var lifeMs = blockerLifeMs(leg);
+      var rec = spells && spells.perLeg ? spells.perLeg[leg.leg_key] : null;
+      var runStartMs = rec && rec.currentRun && rec.currentRun.state === state ? rec.currentRun.startMs : null;
+
+      // Detection, first matching kind wins.
+      var kind = null;
+      if (state === "bugged" || state === "stuck") kind = "state";
+      else if (typeof leg.expected_cadence_seconds === "number" && leg.expected_cadence_seconds > 0 &&
+               (state === "active" || state === "queued") && lifeMs !== null &&
+               nowMs - lifeMs > 2 * leg.expected_cadence_seconds * 1000) kind = "cadence";
+      else if (avg !== null && rec && rec.currentActive &&
+               spellVsAverage(nowMs - rec.currentActive.startMs, avg) === "overtime") kind = "overtime";
+      if (!kind) return;
+
+      // The anchor the elapsed is measured from: cadence counts from
+      // the last sign of life, overtime from the spell's start, a state
+      // block from when the state began (the payload's since, else the
+      // spell math's current run, else the last sign of life).
+      var anchorMs = null;
+      if (kind === "cadence") anchorMs = lifeMs;
+      else if (kind === "overtime") anchorMs = rec.currentActive.startMs;
+      else anchorMs = stateStartMs !== null ? stateStartMs : (runStartMs !== null ? runStartMs : lifeMs);
+      var elapsedMs = anchorMs !== null ? Math.max(0, nowMs - anchorMs) : null;
+
+      // Human-gate evidence from the events pull, scoped to the current
+      // state: events for this leg at or after the state's start (the
+      // spell math's run start when the payload carries no since). With
+      // no known start, only the leg's latest event counts as current
+      // evidence. Before the pull lands there are no events to read and
+      // only the leg's own note can speak.
+      var threshold = stateStartMs !== null ? stateStartMs : runStartMs;
+      var latestCand = null, awaitingEv = null;
+      if (events) {
+        var legEvents = [];
+        events.forEach(function (ev) {
+          if (!ev || ev.leg_key !== leg.leg_key) return;
+          var t = blockerTsMs(ev.occurred_at || ev.received_at);
+          if (t === null) return;
+          legEvents.push({ ev: ev, t: t });
+        });
+        var cands = threshold !== null
+          ? legEvents.filter(function (c) { return c.t >= threshold; })
+          : (legEvents.length ? [legEvents[legEvents.length - 1]] : []);
+        cands.forEach(function (c) {
+          latestCand = c.ev;
+          var md = c.ev.metadata || {};
+          if (normDelStatus(md.del_status) === "awaiting") awaitingEv = c.ev;
+        });
+      }
+      var noteHit = false;
+      [st ? st.note : null, awaitingEv ? awaitingEv.note : null, latestCand ? latestCand.note : null].forEach(function (n) {
+        if (n && BLOCKER_NOTE_RE.test(String(n))) noteHit = true;
+      });
+      var klass;
+      if (awaitingEv || noteHit) klass = "human-gate";
+      else if (kind === "cadence" || kind === "overtime" || state === "bugged") klass = "engine stall";
+      else klass = "unknown";
+
+      // The blocking event whose metadata may name the work, for an
+      // operator caller's explanation: the awaiting event when one
+      // fired, else the latest current-state event.
+      var namingEv = awaitingEv || latestCand;
+      var nmd = (namingEv && namingEv.metadata) || {};
+      var cadenceMultiple = kind === "cadence" && elapsedMs !== null
+        ? Math.round(elapsedMs / (leg.expected_cadence_seconds * 1000)) : null;
+      var info = {
+        name: legNameOf(leg), kind: kind, klass: klass, state: state,
+        elapsedMs: elapsedMs, cadenceMultiple: cadenceMultiple,
+        clientName: typeof nmd.client_name === "string" && nmd.client_name ? nmd.client_name : null,
+        delId: typeof nmd.del_id === "string" && nmd.del_id ? nmd.del_id : null,
+        operator: !!operator
+      };
+      out.push({
+        leg_key: leg.leg_key,
+        display_name: legNameOf(leg),
+        kind: kind,
+        klass: klass,
+        state: state,
+        elapsedMs: elapsedMs,
+        sinceMs: anchorMs,
+        explanation: blockerExplanation(info)
+      });
+    });
+    out.sort(function (a, b) {
+      var d = blockerRank(a) - blockerRank(b);
+      if (d) return d;
+      return (b.elapsedMs || -1) - (a.elapsedMs || -1);
+    });
+    return out;
+  }
+  // === END BLOCKER SCAN ===
+
   // The status bar under #map-status: sentence, runtime chip, health
   // chip. Recomputed on every map render from the live payload plus the
   // spell math; elapsed figures are measured at render time.
   function renderStatusBar() {
     var bar = $("map-livebar");
-    if (!lastMap) { bar.classList.add("hidden"); return; }
+    if (!lastMap) { bar.classList.add("hidden"); $("map-blockerbar").classList.add("hidden"); return; }
     var legs = lastMap.legs || [];
     var engine = lastMap.engine || {};
     var now = Date.now();
@@ -1002,6 +1204,28 @@
     hEl.textContent = health.word;
     hEl.className = "chip" + (health.cls ? " " + health.cls : "");
     bar.classList.remove("hidden");
+    renderBlockerBar();
+  }
+
+  // The blocker line directly under the status bar (Phase 9): the
+  // single highest-priority blocker with its class chip and the
+  // record's own explanation, plus a pointer to Engine Insights when
+  // more exist. Hidden entirely when nothing is blocked. Recomputed
+  // with the bar on every render, from whatever evidence has landed
+  // (the map payload alone until the events pull arrives).
+  function renderBlockerBar() {
+    var barEl = $("map-blockerbar");
+    if (!lastMap) { barEl.classList.add("hidden"); return; }
+    var blockers = blockerScan(lastMap, mapEvents, mapSpells, Date.now(), callerOperator);
+    if (!blockers.length) { barEl.classList.add("hidden"); return; }
+    var top = blockers[0];
+    var chip = $("blocker-chip");
+    chip.textContent = "Blocker: " + top.klass;
+    chip.className = "chip " + (top.klass === "human-gate" ? "b-human" : top.klass === "engine stall" ? "b-stall" : "b-unknown");
+    var text = top.explanation;
+    if (blockers.length > 1) text += " (+" + (blockers.length - 1) + " more in Engine Insights)";
+    $("blocker-text").textContent = text;
+    barEl.classList.remove("hidden");
   }
 
   // The bar's spell starts come from the engine's event stream. The pull
@@ -1016,6 +1240,7 @@
     fetchEngineEvents(code).then(function (r) {
       mapEventsFetching = false;
       if (code !== currentEngineCode) return;
+      mapEvents = r.events;
       mapSpells = computeSpells(r.events, Date.now());
       if (lastMap) renderStatusBar();
     }).catch(function (err) {
@@ -1560,6 +1785,25 @@
       nowCard.appendChild(none);
     }
     body.appendChild(nowCard);
+
+    // Blockers (Phase 9): every blocker from the same scan behind the
+    // map's blocker line, each with its class, its kind in plain words,
+    // and the record's own explanation. Rendered only while at least
+    // one blocker exists; no separate data path.
+    var blockers = blockerScan(map, events, spells, now, callerOperator);
+    if (blockers.length) {
+      var bCard = sectionCard("Blockers");
+      var bRows = blockers.map(function (b) {
+        return [
+          b.display_name,
+          { text: b.klass, cls: b.klass === "human-gate" ? "ok-amber" : b.klass === "engine stall" ? "ok-red" : "ok-muted" },
+          blockerKindLabel(b),
+          b.explanation
+        ];
+      });
+      bCard.appendChild(buildTable(["Leg", "Class", "Kind", "What the record shows"], bRows));
+      body.appendChild(bCard);
+    }
 
     // Per-leg: current state and spell, the leg's own averages, and the
     // last movement the map payload recorded.
