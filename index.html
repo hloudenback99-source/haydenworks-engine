@@ -16,6 +16,10 @@
   label { display: block; font-size: 13px; color: #9fb0c3; margin: 12px 0 6px; }
   .pw { display: flex; gap: 8px; }
   input { flex: 1; width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #2c3f5e; background: #0e1729; color: #eef2f7; font-size: 15px; }
+  /* Phase 11B: selects carry the input treatment (the profile's
+     preferred-contact dropdown; canonical standard: multi-option
+     inputs are dropdowns). */
+  select { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #2c3f5e; background: #0e1729; color: #eef2f7; font-size: 15px; }
   button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 14px; font-size: 15px; }
   .primary { background: #2f7cf6; color: #fff; width: 100%; margin-top: 16px; }
   .ghost { background: transparent; color: #9fb0c3; border: 1px solid #2c3f5e; font-size: 13px; padding: 8px 10px; }
@@ -284,6 +288,7 @@
       <button class="ghost" id="map-connections" type="button">Connections Bank</button>
       <button class="ghost hidden" id="map-concierge" type="button">Concierge</button>
       <button class="ghost hidden" id="map-helpdesk" type="button">Help Desk</button>
+      <button class="ghost" id="map-profile" type="button">Profile</button>
       <button class="ghost" id="map-signout" type="button">Sign out</button>
     </div>
   </section>
@@ -402,6 +407,27 @@
       <button class="ghost" id="helpdesk-signout" type="button">Sign out</button>
     </div>
   </section>
+
+  <!-- Profile (Phase 11B). The signed-in person's own contact details
+       and account, served by the engine function's profile routes.
+       Per-person, not per-engine: the entry sits on every engine's
+       map, for operators and tenant-less engines alike. Email changes
+       run the verified flow: the function records the request first,
+       then the auth confirmation goes to the new inbox. There are no
+       password fields here (passwords stay on the reset flows) and
+       no payout block: client engines hold no payouts, by design. -->
+  <section id="screen-profile" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1>Profile</h1>
+      </div>
+    </div>
+    <div id="profile-body" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="profile-back" type="button">Back to engine map</button>
+      <button class="ghost" id="profile-signout" type="button">Sign out</button>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -457,14 +483,14 @@
   function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
 
   function show(id) {
-    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights", "screen-features", "screen-connections", "screen-concierge", "screen-helpdesk"].forEach(function (s) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights", "screen-features", "screen-connections", "screen-concierge", "screen-helpdesk", "screen-profile"].forEach(function (s) {
       $(s).classList.toggle("hidden", s !== id);
     });
     // Insights carries wide tables, so it takes the map's wide frame and
     // hidden brand, like the map; the Phase 10 banks mirror that
     // treatment, and the Phase 11A service screens take it too. Every
     // other screen keeps the old rules.
-    var wide = id === "screen-map" || id === "screen-insights" || id === "screen-features" || id === "screen-connections" || id === "screen-concierge" || id === "screen-helpdesk";
+    var wide = id === "screen-map" || id === "screen-insights" || id === "screen-features" || id === "screen-connections" || id === "screen-concierge" || id === "screen-helpdesk" || id === "screen-profile";
     $("main").classList.toggle("wide", wide);
     $("brand").classList.toggle("hidden", wide);
   }
@@ -481,16 +507,28 @@
     });
   }
 
-  function engineFetch(path, token) {
+  function engineFetch(path, token, options) {
     // No apikey header here: the engine function's CORS allow-headers does
     // not list apikey, so a browser preflight carrying it gets blocked and
     // the fetch rejects before it leaves the browser (found live Dec 6,
     // 2026, Hayden's first sign-in). The gateway passes the request on the
     // Authorization bearer alone (verify_jwt is off for this function and
     // it does its own token check), proven by live probe the same day.
-    return fetch(API + path, {
-      headers: { "Authorization": "Bearer " + token }
-    }).then(function (r) {
+    // `options` (Phase 11B) carries a method, a JSON body, and extra
+    // headers for the profile writes; callers that pass none get the
+    // plain GET above, unchanged.
+    options = options || {};
+    var headers = { "Authorization": "Bearer " + token };
+    if (options.headers) {
+      Object.keys(options.headers).forEach(function (k) { headers[k] = options.headers[k]; });
+    }
+    var init = { headers: headers };
+    if (options.method) init.method = options.method;
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    return fetch(API + path, init).then(function (r) {
       return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }, function () { return { ok: r.ok, status: r.status, body: {} }; });
     });
   }
@@ -508,12 +546,14 @@
   }
 
   // Engine call with one token refresh retry on 401, per the endpoint contract.
-  function engineCall(path) {
-    return engineFetch(path, session.access_token).then(function (res) {
+  // The retry replays the same options, so a write carrying an
+  // Idempotency-Key keeps that key across the refresh (Phase 11B).
+  function engineCall(path, options) {
+    return engineFetch(path, session.access_token, options).then(function (res) {
       if (res.status === 401 && res.body && res.body.error !== "not_signed_in") {
         return refreshSession().then(function (ok) {
           if (!ok) return res;
-          return engineFetch(path, session.access_token);
+          return engineFetch(path, session.access_token, options);
         });
       }
       return res;
@@ -545,6 +585,7 @@
     conciergeLastGoodAt = null;
     helpdeskLastGoodAt = null;
     helpdeskBookNote = "";
+    profileModel = null;
     clearSession();
     $("login-msg").textContent = "";
     show("screen-login");
@@ -2696,6 +2737,95 @@
   }
   // === END CLIENT SERVICES SHAPING ===
 
+  // === PROFILE (pure; exercised by phase11b-profile/test-profile.mjs) ===
+  // Phase 11B derivations for the engine function's profile routes.
+  // shapeProfile normalizes a GET /profile payload (a PATCH response
+  // is the same payload, re-read server-side) into the model the
+  // screen renders; buildProfilePatch turns the contact form's values
+  // into the PATCH body; emailChangeFlow runs the two-step email
+  // change against injected callers so the sequencing is testable:
+  // the function's record first, the auth confirmation second, and
+  // the second step is never attempted when the first fails.
+  var CONTACT_METHODS = ["Email", "Phone", "Messenger", "WhatsApp"];
+
+  function shapeProfile(body, fallbackEmail) {
+    if (!body || typeof body !== "object") return null;
+    function str(v) { return typeof v === "string" ? v : ""; }
+    var ed = (body.editable && typeof body.editable === "object") ? body.editable : {};
+    var acct = (body.account && typeof body.account === "object") ? body.account : {};
+    var engines = [];
+    if (Array.isArray(acct.engines)) {
+      acct.engines.forEach(function (e) {
+        if (!e || typeof e !== "object") return;
+        engines.push({
+          engine_code: str(e.engine_code),
+          display_name: str(e.display_name),
+          status: str(e.status)
+        });
+      });
+    }
+    return {
+      linked: body.profileLinked === true,
+      editable: {
+        displayName: str(ed.displayName),
+        phone: str(ed.phone),
+        preferredContactMethod: str(ed.preferredContactMethod)
+      },
+      // The payload's email wins; the signed-in session's own address
+      // is only a display fallback for a payload that carries none.
+      email: str(body.email) || (typeof fallbackEmail === "string" ? fallbackEmail : ""),
+      account: {
+        role: str(acct.role),
+        tenant: str(acct.tenant),
+        engines: engines
+      }
+    };
+  }
+
+  // The PATCH body carries the form's fields. The phone rides even
+  // when empty: an empty string clears the stored phone, per the
+  // contract. The contact method is different: the contract accepts
+  // only the four named values and gives the field no clear, so the
+  // "No preference" choice (an empty select value) omits the field
+  // rather than sending a value the route would reject.
+  function buildProfilePatch(form) {
+    form = form || {};
+    var body = {
+      displayName: typeof form.displayName === "string" ? form.displayName : "",
+      phone: typeof form.phone === "string" ? form.phone : ""
+    };
+    if (typeof form.preferredContactMethod === "string" && form.preferredContactMethod) {
+      body.preferredContactMethod = form.preferredContactMethod;
+    }
+    return body;
+  }
+
+  // Step A records the change on the engine function; only its
+  // success unlocks Step B, the Supabase Auth user update that sends
+  // the confirmation to the new inbox. Step B targets the normalized
+  // address Step A returns, not the raw input. A rejection from
+  // either caller is a failure of that step, never a silent pass.
+  // Resolves { ok, stage: "record" | "auth" | "done", res, recorded }.
+  function emailChangeFlow(newEmail, recordStep, authStep) {
+    function failed(stage, res, recorded) {
+      return { ok: false, stage: stage, res: res || null, recorded: recorded || null };
+    }
+    return Promise.resolve()
+      .then(function () { return recordStep(newEmail); })
+      .then(function (a) {
+        if (!a || !a.ok) return failed("record", a, null);
+        var recorded = (a.body && typeof a.body === "object") ? a.body : null;
+        var target = (recorded && typeof recorded.newEmail === "string" && recorded.newEmail) || newEmail;
+        return Promise.resolve()
+          .then(function () { return authStep(target); })
+          .then(function (b) {
+            if (!b || !b.ok) return failed("auth", b, recorded);
+            return { ok: true, stage: "done", res: b, recorded: recorded };
+          }, function () { return failed("auth", null, recorded); });
+      }, function () { return failed("record", null, null); });
+  }
+  // === END PROFILE ===
+
   // === CLIENT SERVICES (Phase 11A: Concierge + Help Desk) ===
   // The shared services live on the client-hub function on the same
   // project, behind the same caller session as this shell's sign-in.
@@ -3122,6 +3252,283 @@
     });
   }
 
+  // === PROFILE SCREEN (Phase 11B) ===
+  // The person's own contact details and account, on the engine
+  // function's profile routes (GET/PATCH /profile, POST
+  // /profile/email-change). Refresh on open only: nothing here polls.
+  // A failed load renders the error plainly, never a fake form.
+  var profileModel = null;
+
+  function sessionEmail() {
+    return (session && session.user && typeof session.user.email === "string") ? session.user.email : "";
+  }
+
+  function openProfile() {
+    stopPolling();
+    stopDeliveryPolling();
+    stopInsightsPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
+    $("profile-back").textContent = currentEngineCode ? "Back to engine map" : "Back to engines";
+    show("screen-profile");
+    var body = $("profile-body");
+    body.innerHTML = "";
+    var card = document.createElement("div");
+    card.className = "card";
+    var p = document.createElement("p");
+    p.className = "note";
+    p.textContent = "Loading...";
+    card.appendChild(p);
+    body.appendChild(card);
+    loadProfile();
+  }
+
+  function loadProfile() {
+    engineCall("/profile").then(function (res) {
+      if (res.status === 401) { signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (!res.ok) { renderProfileError(res); return; }
+      profileModel = shapeProfile(res.body, sessionEmail());
+      if (!profileModel) { renderProfileError(res); return; }
+      renderProfile();
+    }).catch(function () {
+      renderProfileError(null);
+    });
+  }
+
+  function renderProfileError(res) {
+    profileModel = null;
+    var body = $("profile-body");
+    body.innerHTML = "";
+    var card = document.createElement("div");
+    card.className = "card";
+    var p = document.createElement("p");
+    p.className = "note";
+    p.textContent = res ? "Your profile could not be loaded. " + errText(res) : "Your profile could not be loaded. Try again shortly.";
+    card.appendChild(p);
+    var btn = document.createElement("button");
+    btn.className = "ghost";
+    btn.type = "button";
+    btn.textContent = "Try again";
+    btn.addEventListener("click", loadProfile);
+    card.appendChild(btn);
+    body.appendChild(card);
+  }
+
+  function renderProfile() {
+    var body = $("profile-body");
+    body.innerHTML = "";
+    body.appendChild(profileContactCard(profileModel));
+    body.appendChild(profileAccountCard(profileModel));
+    body.appendChild(profileEmailCard(profileModel));
+  }
+
+  function profileContactCard(m) {
+    var card = sectionCard("Your contact details");
+    if (!m.linked) {
+      var n = document.createElement("p");
+      n.className = "note";
+      n.textContent = "You have not saved your contact details yet.";
+      card.appendChild(n);
+    }
+    var nameLabel = document.createElement("label");
+    nameLabel.setAttribute("for", "profile-name");
+    nameLabel.textContent = "Display name";
+    card.appendChild(nameLabel);
+    var name = document.createElement("input");
+    name.id = "profile-name";
+    name.type = "text";
+    name.autocomplete = "name";
+    name.value = m.editable.displayName;
+    card.appendChild(name);
+    var phoneLabel = document.createElement("label");
+    phoneLabel.setAttribute("for", "profile-phone");
+    phoneLabel.textContent = "Phone";
+    card.appendChild(phoneLabel);
+    var phone = document.createElement("input");
+    phone.id = "profile-phone";
+    phone.type = "tel";
+    phone.autocomplete = "tel";
+    phone.value = m.editable.phone;
+    card.appendChild(phone);
+    var contactLabel = document.createElement("label");
+    contactLabel.setAttribute("for", "profile-contact");
+    contactLabel.textContent = "Preferred contact";
+    card.appendChild(contactLabel);
+    var sel = document.createElement("select");
+    sel.id = "profile-contact";
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "No preference";
+    sel.appendChild(none);
+    CONTACT_METHODS.forEach(function (v) {
+      var o = document.createElement("option");
+      o.value = v;
+      o.textContent = v;
+      sel.appendChild(o);
+    });
+    sel.value = CONTACT_METHODS.indexOf(m.editable.preferredContactMethod) !== -1 ? m.editable.preferredContactMethod : "";
+    card.appendChild(sel);
+    var btn = document.createElement("button");
+    btn.className = "primary";
+    btn.type = "button";
+    btn.id = "profile-save";
+    btn.textContent = "Save";
+    btn.addEventListener("click", saveProfile);
+    card.appendChild(btn);
+    var msg = document.createElement("p");
+    msg.className = "note";
+    msg.id = "profile-save-msg";
+    card.appendChild(msg);
+    return card;
+  }
+
+  function saveProfile() {
+    var btn = $("profile-save");
+    var msg = $("profile-save-msg");
+    var patch = buildProfilePatch({
+      displayName: $("profile-name").value,
+      phone: $("profile-phone").value,
+      preferredContactMethod: $("profile-contact").value
+    });
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = "Saving...";
+    engineCall("/profile", { method: "PATCH", body: patch }).then(function (res) {
+      if (res.status === 401) { signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (res.ok) {
+        // The response is the full re-read payload; the form is
+        // re-rendered from it, never from what was sent.
+        profileModel = shapeProfile(res.body, sessionEmail());
+        if (!profileModel) { renderProfileError(res); return; }
+        renderProfile();
+        var fresh = $("profile-save-msg");
+        if (fresh) fresh.textContent = "Saved.";
+        return;
+      }
+      if (btn) btn.disabled = false;
+      if (msg) msg.textContent = errText(res);
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      if (msg) msg.textContent = "That did not go through. Try again shortly.";
+    });
+  }
+
+  function profileAccountCard(m) {
+    var card = sectionCard("Your account");
+    function row(label, value) {
+      var r = document.createElement("div");
+      r.className = "row";
+      var l = document.createElement("span");
+      l.textContent = label;
+      var v = document.createElement("span");
+      v.textContent = value;
+      r.appendChild(l);
+      r.appendChild(v);
+      card.appendChild(r);
+    }
+    if (m.email) row("Email", m.email);
+    if (m.account.role) row("Role", m.account.role === "admin" ? "Operator" : m.account.role);
+    if (m.account.tenant) row("Tenant", m.account.tenant);
+    if (!m.email && !m.account.role && !m.account.tenant) {
+      var n = document.createElement("p");
+      n.className = "note";
+      n.textContent = "Your account details are not available right now.";
+      card.appendChild(n);
+    }
+    if (m.account.engines.length) {
+      var h = document.createElement("p");
+      h.className = "note";
+      h.style.marginTop = "12px";
+      h.textContent = "Engines on this account";
+      card.appendChild(h);
+      m.account.engines.forEach(function (e) {
+        var r = document.createElement("div");
+        r.className = "row";
+        var name = document.createElement("span");
+        // The engine code rides along only in operator sessions,
+        // the map title convention.
+        name.textContent = (e.display_name || "Your AI Engine") + (operatorMode && e.engine_code ? " · " + e.engine_code : "");
+        var tag = document.createElement("span");
+        tag.className = "tag" + (e.status === "live" ? " live" : "");
+        tag.textContent = e.status === "live" ? "Live" : (e.status === "building" ? "Being built" : e.status);
+        r.appendChild(name);
+        r.appendChild(tag);
+        card.appendChild(r);
+      });
+    }
+    return card;
+  }
+
+  function profileEmailCard(m) {
+    var card = sectionCard("Change your email");
+    var cur = document.createElement("p");
+    cur.className = "note";
+    cur.textContent = m.email ? "Your account email is " + m.email + "." : "Your account email is not available right now.";
+    card.appendChild(cur);
+    var label = document.createElement("label");
+    label.setAttribute("for", "profile-new-email");
+    label.textContent = "New email";
+    card.appendChild(label);
+    var input = document.createElement("input");
+    input.id = "profile-new-email";
+    input.type = "email";
+    input.autocomplete = "email";
+    card.appendChild(input);
+    var btn = document.createElement("button");
+    btn.className = "primary";
+    btn.type = "button";
+    btn.id = "profile-email-btn";
+    btn.textContent = "Change email";
+    btn.addEventListener("click", changeProfileEmail);
+    card.appendChild(btn);
+    var msg = document.createElement("p");
+    msg.className = "note";
+    msg.id = "profile-email-msg";
+    card.appendChild(msg);
+    return card;
+  }
+
+  function changeProfileEmail() {
+    var input = $("profile-new-email");
+    var msg = $("profile-email-msg");
+    var btn = $("profile-email-btn");
+    var newEmail = input ? input.value.trim() : "";
+    if (!newEmail) { if (msg) msg.textContent = "Enter the new email."; return; }
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = "Recording your change...";
+    // One key per attempt, minted before Step A; engineCall replays
+    // it unchanged if the token refresh retries the record.
+    var key = newIdempotencyKey("profile-email");
+    emailChangeFlow(newEmail,
+      function (email) {
+        return engineCall("/profile/email-change", { method: "POST", body: { newEmail: email }, headers: { "Idempotency-Key": key } });
+      },
+      function (email) {
+        return authFetch("/user", "PUT", { email: email }, session.access_token);
+      }
+    ).then(function (r) {
+      if (r.stage === "record" && r.res && r.res.status === 401) {
+        signOut();
+        $("login-msg").textContent = "Your sign-in has expired. Sign in again.";
+        return;
+      }
+      if (btn) btn.disabled = false;
+      if (!msg) return;
+      if (r.ok) {
+        msg.textContent = "Check the new inbox and confirm the change; it takes effect when you next sign in.";
+        if (input) input.value = "";
+        return;
+      }
+      if (r.stage === "record") {
+        msg.textContent = r.res ? errText(r.res) : "That did not go through. Try again shortly.";
+        return;
+      }
+      // Step B failed after the request was recorded: the error,
+      // plainly, and the recorded request stays pending.
+      msg.textContent = (r.res ? errText(r.res) : "The confirmation step did not go through.") +
+        " Your change request is recorded and stays pending.";
+    });
+  }
+
   $("map-delivery").addEventListener("click", openDelivery);
   $("delivery-back").addEventListener("click", function () { stopDeliveryPolling(); openMap(currentEngineCode); });
   $("map-insights").addEventListener("click", openInsights);
@@ -3135,6 +3542,11 @@
   $("concierge-send").addEventListener("click", sendConcierge);
   $("map-helpdesk").addEventListener("click", openHelpdesk);
   $("helpdesk-back").addEventListener("click", function () { stopHelpdeskPolling(); openMap(currentEngineCode); });
+  $("map-profile").addEventListener("click", openProfile);
+  $("profile-back").addEventListener("click", function () {
+    if (currentEngineCode) openMap(currentEngineCode);
+    else showPicker();
+  });
 
   // Phase 12: the live poll runs only while the map is the open screen
   // (pollTimer is set) and the tab is visible. Hiding stops the 5s
@@ -3213,7 +3625,7 @@
     }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
   });
 
-  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout", "features-signout", "connections-signout", "concierge-signout", "helpdesk-signout"].forEach(function (id) {
+  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout", "features-signout", "connections-signout", "concierge-signout", "helpdesk-signout", "profile-signout"].forEach(function (id) {
     $(id).addEventListener("click", signOut);
   });
   $("map-back").addEventListener("click", function () { stopPolling(); showPicker(); });
