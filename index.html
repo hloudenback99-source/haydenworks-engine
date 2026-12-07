@@ -164,6 +164,16 @@
   .stchip.st-stuck { color: #f5b04b; border-color: #f59e0b; }
   .stchip.st-paused { color: #8fd8f8; border-color: #56c8f5; }
   .stchip.st-stopped { color: #96a0af; border-color: #5b6b82; }
+
+  /* Phase 11A (Concierge + Help Desk): the composer textarea matches
+     the shell's inputs; thread messages stack with a muted sender
+     line; the Help Desk balance renders large. */
+  textarea { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #2c3f5e; background: #0e1729; color: #eef2f7; font-size: 15px; font-family: inherit; resize: vertical; }
+  .cmsg { margin-bottom: 12px; }
+  .cmsg:last-child { margin-bottom: 0; }
+  .cmsg .who { font-size: 12px; color: #7186a3; margin-bottom: 2px; }
+  .cmsg .what { font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .bigbal { font-size: 26px; font-weight: 700; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -272,6 +282,8 @@
       <button class="ghost" id="map-insights" type="button">Engine Insights</button>
       <button class="ghost" id="map-features" type="button">Feature Bank</button>
       <button class="ghost" id="map-connections" type="button">Connections Bank</button>
+      <button class="ghost hidden" id="map-concierge" type="button">Concierge</button>
+      <button class="ghost hidden" id="map-helpdesk" type="button">Help Desk</button>
       <button class="ghost" id="map-signout" type="button">Sign out</button>
     </div>
   </section>
@@ -345,6 +357,51 @@
       <button class="ghost" id="connections-signout" type="button">Sign out</button>
     </div>
   </section>
+
+  <!-- Concierge (Phase 11A). The shared concierge on the client-hub
+       function, acting for the open engine's tenant: the caller's
+       sessions, the inquiry thread, and a composer. Reachable only
+       from an engine that has a tenant. -->
+  <section id="screen-concierge" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1>Concierge</h1>
+        <p class="note" id="concierge-data" style="margin:2px 0 0"></p>
+      </div>
+      <div class="fresh" id="concierge-fresh"><span class="dot"></span><span id="concierge-fresh-text">Loading...</span></div>
+    </div>
+    <div id="concierge-sessions" style="margin-top:14px"></div>
+    <div id="concierge-thread" style="margin-top:14px"></div>
+    <div class="card" style="margin-top:14px">
+      <label for="concierge-input" style="margin-top:0">Message</label>
+      <textarea id="concierge-input" rows="3"></textarea>
+      <button class="primary" id="concierge-send" type="button">Send</button>
+      <p class="note" id="concierge-msg"></p>
+    </div>
+    <div class="map-actions">
+      <button class="ghost" id="concierge-back" type="button">Back to engine map</button>
+      <button class="ghost" id="concierge-signout" type="button">Sign out</button>
+    </div>
+  </section>
+
+  <!-- Help Desk (Phase 11A). The shared Help Desk on the client-hub
+       function, acting for the open engine's tenant: balance, booking
+       (the reserve write is the only write this surface makes),
+       sessions, and ledger history. -->
+  <section id="screen-helpdesk" class="hidden">
+    <div class="map-head">
+      <div>
+        <h1>Help Desk</h1>
+        <p class="note" id="helpdesk-data" style="margin:2px 0 0"></p>
+      </div>
+      <div class="fresh" id="helpdesk-fresh"><span class="dot"></span><span id="helpdesk-fresh-text">Loading...</span></div>
+    </div>
+    <div id="helpdesk-body" style="margin-top:14px"></div>
+    <div class="map-actions">
+      <button class="ghost" id="helpdesk-back" type="button">Back to engine map</button>
+      <button class="ghost" id="helpdesk-signout" type="button">Sign out</button>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -400,13 +457,14 @@
   function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
 
   function show(id) {
-    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights", "screen-features", "screen-connections"].forEach(function (s) {
+    ["screen-login", "screen-forgot", "screen-setpw", "screen-picker", "screen-empty", "screen-map", "screen-delivery", "screen-insights", "screen-features", "screen-connections", "screen-concierge", "screen-helpdesk"].forEach(function (s) {
       $(s).classList.toggle("hidden", s !== id);
     });
     // Insights carries wide tables, so it takes the map's wide frame and
     // hidden brand, like the map; the Phase 10 banks mirror that
-    // treatment. Every other screen keeps the old rules.
-    var wide = id === "screen-map" || id === "screen-insights" || id === "screen-features" || id === "screen-connections";
+    // treatment, and the Phase 11A service screens take it too. Every
+    // other screen keeps the old rules.
+    var wide = id === "screen-map" || id === "screen-insights" || id === "screen-features" || id === "screen-connections" || id === "screen-concierge" || id === "screen-helpdesk";
     $("main").classList.toggle("wide", wide);
     $("brand").classList.toggle("hidden", wide);
   }
@@ -466,6 +524,8 @@
     stopPolling();
     stopDeliveryPolling();
     stopInsightsPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     session = null;
     lastMap = null;
     prevStates = null;
@@ -479,6 +539,12 @@
     mapEvents = null;
     insightsLastGoodAt = null;
     insightsDataLine = "";
+    liveCursor = null;
+    liveActive = false;
+    liveNewestReceivedAt = null;
+    conciergeLastGoodAt = null;
+    helpdeskLastGoodAt = null;
+    helpdeskBookNote = "";
     clearSession();
     $("login-msg").textContent = "";
     show("screen-login");
@@ -589,11 +655,14 @@
 
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    stopLivePolling();
   }
 
   function openMap(engineCode) {
     stopDeliveryPolling();
     stopInsightsPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     currentEngineCode = engineCode;
     lastMap = null;
     prevStates = null;
@@ -604,6 +673,9 @@
     syncSearchUI();
     mapSpells = null;
     mapEvents = null;
+    liveCursor = null;
+    liveActive = false;
+    liveNewestReceivedAt = null;
     show("screen-map");
     $("map-back").classList.toggle("hidden", enginesCache.length < 2 && !operatorMode);
     // The Client delivery entry exists only on an internal engine's map,
@@ -611,10 +683,17 @@
     var entry = null;
     enginesCache.forEach(function (e) { if (e.engine_code === engineCode) entry = e; });
     $("map-delivery").classList.toggle("hidden", !(entry && entry.operator_only));
+    // Concierge and Help Desk are per-client-account services: their
+    // entries exist only on an engine that has a tenant (Phase 11A).
+    // An operator_only engine carries no tenant, so it never shows them.
+    var tenantHere = entry && entry.tenant ? entry.tenant : null;
+    $("map-concierge").classList.toggle("hidden", !tenantHere);
+    $("map-helpdesk").classList.toggle("hidden", !tenantHere);
     setFresh("Loading...", false);
     loadMap(true);
     stopPolling();
     pollTimer = setInterval(function () { loadMap(false); }, POLL_MS);
+    startLivePolling();
   }
 
   function setFresh(text, stale) {
@@ -627,7 +706,18 @@
     refreshing = true;
     engineCall("/" + encodeURIComponent(currentEngineCode) + "/map").then(function (res) {
       refreshing = false;
-      if (res.ok) { renderMap(res.body, first); refreshMapEvents(); return; }
+      if (res.ok) {
+        // Phase 12 guard: a full load whose own event cursor predates
+        // events the live poll has already applied would regress the
+        // model to older leg states. Skip its render (the live model
+        // is newer); the next backstop load catches up.
+        var mapCursorAt = res.body && res.body.cursor ? res.body.cursor.last_received_at : null;
+        if (liveNewestReceivedAt && mapCursorAt && mapCursorAt < liveNewestReceivedAt) {
+          refreshMapEvents();
+          return;
+        }
+        renderMap(res.body, first); refreshMapEvents(); return;
+      }
       if (res.status === 401) { stopPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
       if (res.status === 404 || res.status === 501) { stopPolling(); show("screen-empty"); return; }
       // 429 / 500 / anything else: keep the last good map and say so honestly.
@@ -638,6 +728,154 @@
       if (lastMap) setFresh("Polling · showing the last update from " + fmtTime(lastMap.generated_at) + ", retrying", true);
       else setFresh("Could not load. Retrying...", true);
     });
+  }
+
+  // === LIVE EVENTS (pure; exercised by phase11-12/test-live.mjs) ===
+  // Phase 12 derivations: applying replay-feed events to the in-memory
+  // map model, the notable-transition rule the full render pulses on,
+  // and the cursor consistency checks behind the live poll. An event
+  // for a leg the map does not carry is ignored (a leg is never
+  // invented from an event). Only the event's state and client note
+  // are applied; internal_note is never read here or anywhere.
+  function notableTransition(prev, next) {
+    return prev !== undefined && prev !== null && prev !== next && !!NOTABLE[next];
+  }
+
+  function applyEventsToMap(map, events) {
+    var transitions = [];
+    var changed = false;
+    if (!map || !Array.isArray(map.legs)) return { changed: false, transitions: transitions };
+    var byKey = {};
+    map.legs.forEach(function (leg) { byKey[leg.leg_key] = leg; });
+    (events || []).forEach(function (ev) {
+      if (!ev || !ev.leg_key || !ev.state) return;
+      var leg = byKey[ev.leg_key];
+      if (!leg) return;
+      if (!leg.state) leg.state = { state: "idle", note: null, since: null, heartbeat_at: null, last_received_at: null };
+      var from = leg.state.state || "idle";
+      var to = ev.state;
+      if (to !== from) {
+        transitions.push({ leg_key: ev.leg_key, from: from, to: to });
+        leg.state.state = to;
+        leg.state.since = ev.occurred_at || ev.received_at || leg.state.since;
+        changed = true;
+      }
+      // A note can move without a state change (the hourly cycle posts
+      // fresh notes on unchanged states), and the status sentence and
+      // blocker evidence read notes, so a note change is a change.
+      if (typeof ev.note === "string" || ev.note === null) {
+        if (leg.state.note !== ev.note) { leg.state.note = ev.note; changed = true; }
+      }
+      var at = ev.received_at || ev.occurred_at;
+      if (at) leg.state.last_received_at = at;
+    });
+    return { changed: changed, transitions: transitions };
+  }
+
+  // Cursor consistency for one live-poll page. The feed's next_cursor
+  // is the last returned event's id, or the request's own cursor when
+  // the page is empty; anything else means the feed skipped or reset,
+  // and the caller falls back to a full map load rather than trusting
+  // a partial application.
+  function liveCursorAdvance(since, events, nextCursor) {
+    events = events || [];
+    if (!events.length) {
+      if (nextCursor && nextCursor !== since) return { ok: false, cursor: since };
+      return { ok: true, cursor: since };
+    }
+    var lastId = events[events.length - 1].id || null;
+    if (nextCursor && nextCursor === since) return { ok: false, cursor: since };
+    if (nextCursor && lastId && nextCursor !== lastId) return { ok: false, cursor: since };
+    return { ok: true, cursor: nextCursor || lastId || since };
+  }
+  // === END LIVE EVENTS ===
+
+  // === PHASE 12: LIVE UPDATES (the map's fast poll) ===
+  // On top of the 30-second full-map backstop, the open map polls the
+  // events replay feed every LIVE_POLL_MS while the tab is visible and
+  // applies what comes back to the in-memory model, so a posted state
+  // change renders (and pulses, through the same renderMap transition
+  // diff) within seconds instead of waiting for the next full load.
+  // This is fast polling, NOT push: nothing reaches the page until a
+  // writer posts an event, and writers post on their own cadences
+  // (hourly cycles today), so the view can never be fresher than the
+  // writer's cadence. The freshness line claims "Live" only while the
+  // events poll is succeeding; a failed or inconsistent pull falls
+  // back to a full map load and drops the wording until a poll
+  // succeeds again.
+  var LIVE_POLL_MS = 5000;
+  var liveTimer = null;
+  var liveCursor = null;            // last event id applied (or seeded from a full map)
+  var liveActive = false;           // the events poll is currently succeeding
+  var liveFetching = false;
+  var liveNewestReceivedAt = null;  // received_at of the newest live-applied event
+
+  function startLivePolling() {
+    stopLivePolling();
+    if (document.visibilityState !== "visible") return;
+    liveTimer = setInterval(pollLiveEvents, LIVE_POLL_MS);
+  }
+
+  function stopLivePolling() {
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  }
+
+  // The map's freshness line, honest about the mode: Live wording only
+  // while live polling is active, the updated-time wording otherwise.
+  function updateFreshnessLine() {
+    if (!lastMap) return;
+    if (liveActive) setFresh("Live · updates as changes post", false);
+    else setFresh("Polling · Updated " + fmtTime(lastMap.generated_at), false);
+  }
+
+  function pollLiveEvents() {
+    if (!currentEngineCode || !lastMap || liveFetching || refreshing) return;
+    if (!liveCursor) return; // nothing to replay from yet; the backstop covers us
+    liveFetching = true;
+    var code = currentEngineCode;
+    var since = liveCursor;
+    engineCall("/" + encodeURIComponent(code) + "/events?since=" + encodeURIComponent(since) + "&limit=200").then(function (res) {
+      liveFetching = false;
+      if (code !== currentEngineCode || !lastMap) return;
+      if (res.status === 401) { stopPolling(); signOut(); $("login-msg").textContent = "Your sign-in has expired. Sign in again."; return; }
+      if (!res.ok) { livePollFailed(); return; }
+      var events = (res.body && res.body.events) || [];
+      var adv = liveCursorAdvance(since, events, res.body ? res.body.next_cursor : null);
+      if (!adv.ok) { livePollFailed(); return; }
+      liveCursor = adv.cursor;
+      var wasActive = liveActive;
+      liveActive = true;
+      if (!events.length) { if (!wasActive) updateFreshnessLine(); return; }
+      var lastEv = events[events.length - 1];
+      var lastAt = lastEv.received_at || lastEv.occurred_at || null;
+      if (lastAt && (!liveNewestReceivedAt || lastAt > liveNewestReceivedAt)) liveNewestReceivedAt = lastAt;
+      var applied = applyEventsToMap(lastMap, events);
+      // Keep the status bar's spell evidence in step with the model:
+      // the live events join the pulled history the spell math and the
+      // blocker scan read, until the next full pull replaces it.
+      if (mapEvents) {
+        mapEvents = mapEvents.concat(events);
+        mapSpells = computeSpells(mapEvents, Date.now());
+      }
+      if (applied.changed) renderMap(lastMap, false);
+      else renderStatusBar();
+      updateFreshnessLine();
+    }).catch(function () {
+      liveFetching = false;
+      if (code === currentEngineCode) livePollFailed();
+    });
+  }
+
+  function livePollFailed() {
+    // Fall back to a full map load; its payload re-seeds the cursor
+    // (renderMap seeds only a null cursor) and the freshness line
+    // drops the Live wording until a live poll succeeds again. The 5s
+    // interval keeps running, so live mode restores itself on the
+    // next successful poll.
+    liveActive = false;
+    liveCursor = null;
+    updateFreshnessLine();
+    loadMap(false);
   }
 
   function fmtTime(iso) {
@@ -726,6 +964,10 @@
 
   function renderMap(map, first) {
     lastMap = map;
+    // Phase 12: a full map seeds the live-events cursor only when the
+    // live poll is not already holding one; after seeding, the live
+    // poll owns advancement (see pollLiveEvents / livePollFailed).
+    if (liveCursor === null && map.cursor && map.cursor.last_event_id) liveCursor = map.cursor.last_event_id;
     var engine = map.engine || {};
     // In operator mode the engine code rides along in the title, since
     // client engines share the "Your AI Engine" display name (Dec 6, 2026).
@@ -743,7 +985,7 @@
       purposeEl.textContent = "";
       purposeEl.classList.add("hidden");
     }
-    setFresh("Polling · Updated " + fmtTime(map.generated_at), false);
+    updateFreshnessLine();
 
     var legs = map.legs || [];
     var pos = layoutFor(map);
@@ -851,7 +1093,7 @@
       wrap.appendChild(node);
       // One pulse per real transition into a notable state. The first render
       // settles markers without bursting, so a pulse always means a change.
-      if (!first && prevStates && prevStates[leg.leg_key] !== undefined && prevStates[leg.leg_key] !== st && NOTABLE[st]) {
+      if (!first && prevStates && notableTransition(prevStates[leg.leg_key], st)) {
         pulse(node, st);
       }
     });
@@ -1713,6 +1955,8 @@
 
   function openDelivery() {
     stopPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     show("screen-delivery");
     var entry = null;
     enginesCache.forEach(function (e) { if (e.engine_code === currentEngineCode) entry = e; });
@@ -1936,6 +2180,8 @@
   function openInsights() {
     stopPolling();
     stopDeliveryPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     show("screen-insights");
     var entry = null;
     enginesCache.forEach(function (e) { if (e.engine_code === currentEngineCode) entry = e; });
@@ -2198,6 +2444,8 @@
     stopPolling();
     stopDeliveryPolling();
     stopInsightsPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     show("screen-features");
     renderFeatures();
   }
@@ -2256,6 +2504,8 @@
     stopPolling();
     stopDeliveryPolling();
     stopInsightsPolling();
+    stopConciergePolling();
+    stopHelpdeskPolling();
     show("screen-connections");
     renderConnections();
   }
@@ -2351,6 +2601,527 @@
     body.appendChild(g2);
   }
 
+  // === CLIENT SERVICES SHAPING (pure; exercised by phase11-12/test-live.mjs) ===
+  // Phase 11A response shaping for the client-hub function. Its exact
+  // response shapes were described by the Client Hub lane (Dec 6,
+  // 2026), not source-verified from this workspace, so every reader
+  // here is defensive: list containers are found under several
+  // plausible keys (or a one-level `data` wrapper), and fields are
+  // read in a stated preference order. A value that cannot be found
+  // comes back null and the UI says so; nothing is guessed into a
+  // number or a name.
+  function csList(body, keys) {
+    if (Array.isArray(body)) return body;
+    if (!body || typeof body !== "object") return [];
+    var i, v;
+    for (i = 0; i < keys.length; i++) { v = body[keys[i]]; if (Array.isArray(v)) return v; }
+    if (Array.isArray(body.data)) return body.data;
+    if (body.data && typeof body.data === "object") {
+      for (i = 0; i < keys.length; i++) { v = body.data[keys[i]]; if (Array.isArray(v)) return v; }
+    }
+    return [];
+  }
+
+  function csField(obj, names) {
+    if (!obj || typeof obj !== "object") return null;
+    for (var i = 0; i < names.length; i++) {
+      var v = obj[names[i]];
+      if (v !== undefined && v !== null && v !== "") return v;
+    }
+    return null;
+  }
+
+  // The Help Desk balance: the first recognizable balance field wins
+  // (balance, then credits, then credit_balance), at the top level or
+  // one level down under `data`. Numeric strings coerce; anything else
+  // is null, and the screen renders its unavailable line.
+  function shapeBalance(body) {
+    var v = csField(body, ["balance", "credits", "credit_balance"]);
+    if (v === null && body && typeof body === "object") v = csField(body.data, ["balance", "credits", "credit_balance"]);
+    if (typeof v === "number" && isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
+    return null;
+  }
+
+  function shapeSender(m) {
+    var s = csField(m, ["author", "sender", "from", "sender_name", "created_by", "role"]);
+    if (s && typeof s === "object") s = csField(s, ["name", "email"]);
+    return s !== null && s !== undefined ? String(s) : null;
+  }
+
+  // Inquiry thread messages, in the order the service returned them:
+  // text prefers body, text, message, content; the sender prefers
+  // author, sender, from, sender_name, created_by, role. Entries with
+  // neither text nor a sender are dropped as unreadable.
+  function shapeThreadMessages(body) {
+    return csList(body, ["inquiries", "messages", "thread", "items"]).map(function (m) {
+      if (!m || typeof m !== "object") return { sender: null, text: m == null ? "" : String(m), at: null };
+      var text = csField(m, ["body", "text", "message", "content"]);
+      return {
+        sender: shapeSender(m),
+        text: text !== null ? String(text) : "",
+        at: csField(m, ["created_at", "updated_at", "at", "timestamp"])
+      };
+    }).filter(function (m) { return m.text !== "" || !!m.sender; });
+  }
+
+  // Concierge / Help Desk sessions: title prefers title, subject,
+  // name; status prefers status, state.
+  function shapeSessions(body) {
+    return csList(body, ["sessions", "items"]).map(function (s) {
+      if (!s || typeof s !== "object") return null;
+      var title = csField(s, ["title", "subject", "name"]);
+      var status = csField(s, ["status", "state"]);
+      return {
+        title: title !== null ? String(title) : null,
+        status: status !== null ? String(status) : null,
+        updated_at: csField(s, ["updated_at", "created_at", "at", "timestamp"])
+      };
+    }).filter(function (s) { return !!s; });
+  }
+
+  // Help Desk ledger history: description prefers description, memo,
+  // note, type, action; amount prefers amount, credits, delta, change.
+  function shapeHistory(body) {
+    return csList(body, ["history", "entries", "ledger", "items", "transactions"]).map(function (e) {
+      if (!e || typeof e !== "object") return null;
+      var desc = csField(e, ["description", "memo", "note", "type", "action"]);
+      var amt = csField(e, ["amount", "credits", "delta", "change"]);
+      return {
+        description: desc !== null ? String(desc) : null,
+        amount: (typeof amt === "number" || typeof amt === "string") ? amt : null,
+        at: csField(e, ["created_at", "date", "at", "timestamp"])
+      };
+    }).filter(function (e) { return !!e; });
+  }
+  // === END CLIENT SERVICES SHAPING ===
+
+  // === CLIENT SERVICES (Phase 11A: Concierge + Help Desk) ===
+  // The shared services live on the client-hub function on the same
+  // project, behind the same caller session as this shell's sign-in.
+  // Routes per the Client Hub lane's contract answers (Dec 6, 2026):
+  // the concierge thread and sessions, the Help Desk balance, history,
+  // and sessions, and booking through the shared write pipeline. The
+  // reserve write is the only write this surface makes: grants,
+  // purchases, and refunds are operator-side record actions, and live
+  // charges stay gated on Hayden's billing go-live, so nothing here
+  // bills anyone.
+  var CLIENT_HUB_API = AUTH_BASE + "/functions/v1/client-hub";
+  // PROVISIONAL: the Client Hub lane adds this value to their
+  // CONCIERGE_SOURCES in their next ship (their Dec 6, 2026 answers).
+  // Until it lands, their write pipeline may reject a post carrying
+  // it; the composer then shows the server's error plainly and never
+  // fakes a send.
+  var CONCIERGE_SOURCE = "ai-engine";
+
+  var conciergeTimer = null;
+  var conciergeFetching = false;
+  var conciergeLastGoodAt = null;
+  var helpdeskTimer = null;
+  var helpdeskFetching = false;
+  var helpdeskLastGoodAt = null;
+  var helpdeskBookNote = "";
+
+  function clientHubFetch(path, method, body) {
+    // No apikey header, the same lesson as engineFetch: the caller's
+    // bearer alone carries the request.
+    var headers = { "Authorization": "Bearer " + session.access_token };
+    var init = { method: method || "GET", headers: headers };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    return fetch(CLIENT_HUB_API + path, init).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }, function () { return { ok: r.ok, status: r.status, body: {} }; });
+    });
+  }
+
+  // Client-hub call with one token refresh retry on 401, mirroring
+  // engineCall.
+  function clientHubCall(path, method, body) {
+    return clientHubFetch(path, method, body).then(function (res) {
+      if (res.status === 401 && res.body && res.body.error !== "not_signed_in") {
+        return refreshSession().then(function (ok) {
+          if (!ok) return res;
+          return clientHubFetch(path, method, body);
+        });
+      }
+      return res;
+    });
+  }
+
+  function newIdempotencyKey(prefix) {
+    return prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
+  // The server's own error wording when it sent one; the HTTP status
+  // otherwise. Errors are shown, never swallowed.
+  function errText(res) {
+    var b = res && res.body;
+    if (b) {
+      if (typeof b.error === "string" && b.error) return b.error;
+      if (typeof b.message === "string" && b.message) return b.message;
+      if (b.error && typeof b.error.message === "string" && b.error.message) return b.error.message;
+    }
+    return "Request failed (" + (res ? res.status : "network") + ")";
+  }
+
+  // The tenant this surface acts for: the open engine's tenant slug,
+  // from the map payload, falling back to the index entry.
+  function tenantSlug() {
+    if (lastMap && lastMap.engine && lastMap.engine.tenant) return lastMap.engine.tenant;
+    var entry = null;
+    enginesCache.forEach(function (e) { if (e.engine_code === currentEngineCode) entry = e; });
+    return entry && entry.tenant ? entry.tenant : null;
+  }
+
+  // ASSUMPTION (unverified against the client-hub source, which does
+  // not live in this workspace): the tenant is passed the same way as
+  // the function's other routes, as the `tenant` query parameter. The
+  // one exception is the write pipeline, whose body carries the tenant
+  // per the lane's contract summary. The live proof of both rides the
+  // first signed-in use, the established pattern for this surface.
+  function tenantQs() {
+    var t = tenantSlug();
+    return t ? "?tenant=" + encodeURIComponent(t) : "";
+  }
+
+  function sessionRow(s) {
+    var row = document.createElement("div");
+    row.className = "row";
+    var col = document.createElement("div");
+    col.className = "col";
+    var t = document.createElement("div");
+    t.textContent = s.title || "Session";
+    col.appendChild(t);
+    if (s.updated_at) {
+      var w = document.createElement("div");
+      w.className = "sub2";
+      w.textContent = "Updated " + ageText(s.updated_at);
+      col.appendChild(w);
+    }
+    row.appendChild(col);
+    if (s.status) {
+      var tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = s.status;
+      row.appendChild(tag);
+    }
+    return row;
+  }
+
+  // --- Concierge ---
+  function stopConciergePolling() {
+    if (conciergeTimer) { clearInterval(conciergeTimer); conciergeTimer = null; }
+  }
+
+  function setConciergeFresh(text, stale) {
+    $("concierge-fresh-text").textContent = text;
+    $("concierge-fresh").classList.toggle("stale", !!stale);
+  }
+
+  function openConcierge() {
+    stopPolling();
+    stopDeliveryPolling();
+    stopInsightsPolling();
+    stopHelpdeskPolling();
+    show("screen-concierge");
+    $("concierge-data").textContent = "Acting for " + (tenantSlug() || "");
+    $("concierge-sessions").innerHTML = "";
+    $("concierge-thread").innerHTML = "";
+    $("concierge-msg").textContent = "";
+    setConciergeFresh("Loading...", false);
+    loadConcierge();
+    stopConciergePolling();
+    conciergeTimer = setInterval(loadConcierge, POLL_MS);
+  }
+
+  function loadConcierge() {
+    if (conciergeFetching) return;
+    conciergeFetching = true;
+    var code = currentEngineCode;
+    var qs = tenantQs();
+    Promise.all([
+      clientHubCall("/api/concierge/inquiries" + qs).catch(function () { return null; }),
+      clientHubCall("/api/concierge/sessions" + qs).catch(function () { return null; })
+    ]).then(function (rs) {
+      conciergeFetching = false;
+      if (code !== currentEngineCode) return;
+      var threadRes = rs[0], sessionsRes = rs[1];
+      if (threadRes && threadRes.status === 401) {
+        stopConciergePolling(); signOut();
+        $("login-msg").textContent = "Your sign-in has expired. Sign in again.";
+        return;
+      }
+      if (threadRes && threadRes.ok) {
+        conciergeLastGoodAt = new Date().toISOString();
+        renderConcierge(threadRes, sessionsRes);
+        setConciergeFresh("Polling · Updated " + fmtTime(conciergeLastGoodAt), false);
+      } else if (conciergeLastGoodAt) {
+        // Keep the last good thread and say so, as the other screens do.
+        setConciergeFresh("Polling · showing the last update from " + fmtTime(conciergeLastGoodAt) + ", retrying", true);
+      } else {
+        setConciergeFresh("Could not load. Retrying...", true);
+        renderConcierge(threadRes, sessionsRes);
+      }
+    });
+  }
+
+  function renderConcierge(threadRes, sessionsRes) {
+    var sWrap = $("concierge-sessions");
+    sWrap.innerHTML = "";
+    if (sessionsRes && sessionsRes.ok) {
+      var sessions = shapeSessions(sessionsRes.body);
+      if (sessions.length) {
+        var sCard = sectionCard("Sessions");
+        sessions.forEach(function (s) { sCard.appendChild(sessionRow(s)); });
+        sWrap.appendChild(sCard);
+      }
+    }
+    var tWrap = $("concierge-thread");
+    tWrap.innerHTML = "";
+    var card = document.createElement("div");
+    card.className = "card";
+    if (!threadRes || !threadRes.ok) {
+      var p = document.createElement("p");
+      p.className = "note";
+      p.textContent = "Your messages could not be loaded." + (threadRes ? " " + errText(threadRes) : "");
+      card.appendChild(p);
+    } else {
+      var msgs = shapeThreadMessages(threadRes.body);
+      if (!msgs.length) {
+        var e = document.createElement("p");
+        e.className = "note";
+        e.textContent = "No messages yet. Send the first one below.";
+        card.appendChild(e);
+      }
+      msgs.forEach(function (m) {
+        var div = document.createElement("div");
+        div.className = "cmsg";
+        if (m.sender) {
+          var who = document.createElement("div");
+          who.className = "who";
+          who.textContent = m.sender + (m.at ? " · " + ageText(m.at) : "");
+          div.appendChild(who);
+        }
+        var what = document.createElement("div");
+        what.className = "what";
+        what.textContent = m.text;
+        div.appendChild(what);
+        card.appendChild(div);
+      });
+    }
+    tWrap.appendChild(card);
+  }
+
+  function sendConcierge() {
+    var text = $("concierge-input").value.trim();
+    var msg = $("concierge-msg");
+    if (!text) { msg.textContent = "Write a message first."; return; }
+    var btn = $("concierge-send");
+    btn.disabled = true;
+    msg.textContent = "Sending...";
+    clientHubCall("/api/concierge/inquiries" + tenantQs(), "POST", {
+      body: text,
+      source: CONCIERGE_SOURCE,
+      idempotency_key: newIdempotencyKey("concierge")
+    }).then(function (res) {
+      btn.disabled = false;
+      if (res.ok) {
+        $("concierge-input").value = "";
+        msg.textContent = "";
+        loadConcierge();
+      } else {
+        // The server's error, plainly: a rejected source value or a
+        // refused write is never dressed up as a sent message.
+        msg.textContent = errText(res);
+      }
+    }).catch(function () {
+      btn.disabled = false;
+      msg.textContent = "That did not go through. Try again shortly.";
+    });
+  }
+
+  // --- Help Desk ---
+  function stopHelpdeskPolling() {
+    if (helpdeskTimer) { clearInterval(helpdeskTimer); helpdeskTimer = null; }
+  }
+
+  function setHelpdeskFresh(text, stale) {
+    $("helpdesk-fresh-text").textContent = text;
+    $("helpdesk-fresh").classList.toggle("stale", !!stale);
+  }
+
+  function openHelpdesk() {
+    stopPolling();
+    stopDeliveryPolling();
+    stopInsightsPolling();
+    stopConciergePolling();
+    show("screen-helpdesk");
+    $("helpdesk-data").textContent = "Acting for " + (tenantSlug() || "");
+    $("helpdesk-body").innerHTML = "";
+    helpdeskBookNote = "";
+    setHelpdeskFresh("Loading...", false);
+    loadHelpdesk();
+    stopHelpdeskPolling();
+    helpdeskTimer = setInterval(loadHelpdesk, POLL_MS);
+  }
+
+  function loadHelpdesk() {
+    if (helpdeskFetching) return;
+    helpdeskFetching = true;
+    var code = currentEngineCode;
+    var qs = tenantQs();
+    Promise.all([
+      clientHubCall("/api/helpdesk/balance" + qs).catch(function () { return null; }),
+      clientHubCall("/api/helpdesk/history" + qs).catch(function () { return null; }),
+      clientHubCall("/api/helpdesk/sessions" + qs).catch(function () { return null; })
+    ]).then(function (rs) {
+      helpdeskFetching = false;
+      if (code !== currentEngineCode) return;
+      var balanceRes = rs[0];
+      if (balanceRes && balanceRes.status === 401) {
+        stopHelpdeskPolling(); signOut();
+        $("login-msg").textContent = "Your sign-in has expired. Sign in again.";
+        return;
+      }
+      if (balanceRes && balanceRes.ok) {
+        helpdeskLastGoodAt = new Date().toISOString();
+        renderHelpdesk(balanceRes, rs[1], rs[2]);
+        setHelpdeskFresh("Polling · Updated " + fmtTime(helpdeskLastGoodAt), false);
+      } else if (helpdeskLastGoodAt) {
+        setHelpdeskFresh("Polling · showing the last update from " + fmtTime(helpdeskLastGoodAt) + ", retrying", true);
+      } else {
+        setHelpdeskFresh("Could not load. Retrying...", true);
+        renderHelpdesk(balanceRes, rs[1], rs[2]);
+      }
+    });
+  }
+
+  function renderHelpdesk(balanceRes, historyRes, sessionsRes) {
+    var body = $("helpdesk-body");
+    body.innerHTML = "";
+
+    var bCard = sectionCard("Balance");
+    if (!balanceRes || !balanceRes.ok) {
+      var bp = document.createElement("p");
+      bp.className = "note";
+      bp.textContent = "Your balance could not be loaded." + (balanceRes ? " " + errText(balanceRes) : "");
+      bCard.appendChild(bp);
+    } else {
+      var val = shapeBalance(balanceRes.body);
+      if (val === null) {
+        var bp2 = document.createElement("p");
+        bp2.className = "note";
+        bp2.textContent = "Your balance could not be read right now.";
+        bCard.appendChild(bp2);
+      } else {
+        var big = document.createElement("div");
+        big.className = "bigbal";
+        big.textContent = val + (val === 1 ? " credit" : " credits");
+        bCard.appendChild(big);
+      }
+    }
+    body.appendChild(bCard);
+
+    var bookCard = sectionCard("Book a session");
+    var bn = document.createElement("p");
+    bn.className = "note";
+    bn.textContent = "Booking reserves credits from your balance for the session.";
+    bookCard.appendChild(bn);
+    var btn = document.createElement("button");
+    btn.className = "primary";
+    btn.type = "button";
+    btn.textContent = "Book a Help Desk session";
+    btn.addEventListener("click", bookHelpdesk);
+    bookCard.appendChild(btn);
+    var bmsg = document.createElement("p");
+    bmsg.className = "note";
+    bmsg.id = "helpdesk-book-msg";
+    bmsg.textContent = helpdeskBookNote;
+    bookCard.appendChild(bmsg);
+    body.appendChild(bookCard);
+
+    if (sessionsRes && sessionsRes.ok) {
+      var sessions = shapeSessions(sessionsRes.body);
+      if (sessions.length) {
+        var sCard = sectionCard("Sessions");
+        sessions.forEach(function (s) { sCard.appendChild(sessionRow(s)); });
+        body.appendChild(sCard);
+      }
+    }
+
+    var hCard = sectionCard("History");
+    if (!historyRes || !historyRes.ok) {
+      var hp = document.createElement("p");
+      hp.className = "note";
+      hp.textContent = "Your history could not be loaded." + (historyRes ? " " + errText(historyRes) : "");
+      hCard.appendChild(hp);
+    } else {
+      var entries = shapeHistory(historyRes.body);
+      if (!entries.length) {
+        var he = document.createElement("p");
+        he.className = "note";
+        he.textContent = "No activity yet.";
+        hCard.appendChild(he);
+      }
+      entries.forEach(function (en) {
+        var row = document.createElement("div");
+        row.className = "row";
+        var col = document.createElement("div");
+        col.className = "col";
+        var d = document.createElement("div");
+        d.textContent = en.description || "Entry";
+        col.appendChild(d);
+        if (en.at) {
+          var w = document.createElement("div");
+          w.className = "sub2";
+          w.textContent = ageText(en.at);
+          col.appendChild(w);
+        }
+        row.appendChild(col);
+        if (en.amount !== null) {
+          var amt = document.createElement("span");
+          amt.textContent = String(en.amount);
+          row.appendChild(amt);
+        }
+        hCard.appendChild(row);
+      });
+    }
+    body.appendChild(hCard);
+  }
+
+  function syncBookNote() {
+    var el = $("helpdesk-book-msg");
+    if (el) el.textContent = helpdeskBookNote;
+  }
+
+  function bookHelpdesk() {
+    helpdeskBookNote = "Booking...";
+    syncBookNote();
+    clientHubCall("/api/hub/writes", "POST", {
+      action: "helpdesk.reserve.create",
+      tenant: tenantSlug(),
+      idempotency_key: newIdempotencyKey("helpdesk")
+    }).then(function (res) {
+      if (res.ok) {
+        // Success wording comes from the response when it carries
+        // any; the plain confirmation otherwise. No time, price, or
+        // credit figure is ever invented here.
+        var b = res.body || {};
+        helpdeskBookNote = (typeof b.message === "string" && b.message) ? b.message :
+          ((typeof b.status === "string" && b.status) ? "Booked · " + b.status : "Your Help Desk session is booked.");
+        loadHelpdesk();
+      } else {
+        helpdeskBookNote = errText(res);
+        syncBookNote();
+      }
+    }).catch(function () {
+      helpdeskBookNote = "That did not go through. Try again shortly.";
+      syncBookNote();
+    });
+  }
+
   $("map-delivery").addEventListener("click", openDelivery);
   $("delivery-back").addEventListener("click", function () { stopDeliveryPolling(); openMap(currentEngineCode); });
   $("map-insights").addEventListener("click", openInsights);
@@ -2359,6 +3130,25 @@
   $("features-back").addEventListener("click", function () { openMap(currentEngineCode); });
   $("map-connections").addEventListener("click", openConnections);
   $("connections-back").addEventListener("click", function () { openMap(currentEngineCode); });
+  $("map-concierge").addEventListener("click", openConcierge);
+  $("concierge-back").addEventListener("click", function () { stopConciergePolling(); openMap(currentEngineCode); });
+  $("concierge-send").addEventListener("click", sendConcierge);
+  $("map-helpdesk").addEventListener("click", openHelpdesk);
+  $("helpdesk-back").addEventListener("click", function () { stopHelpdeskPolling(); openMap(currentEngineCode); });
+
+  // Phase 12: the live poll runs only while the map is the open screen
+  // (pollTimer is set) and the tab is visible. Hiding stops the 5s
+  // poll and leaves the 30s backstop; returning polls at once and
+  // resumes.
+  document.addEventListener("visibilitychange", function () {
+    if (!pollTimer) return;
+    if (document.visibilityState === "visible") {
+      pollLiveEvents();
+      startLivePolling();
+    } else {
+      stopLivePolling();
+    }
+  });
   $("leg-search").addEventListener("input", function () { applyLegSearch(false); });
   $("leg-search").addEventListener("change", function () { applyLegSearch(true); });
   $("leg-search-clear").addEventListener("click", clearLegSearch);
@@ -2423,7 +3213,7 @@
     }).catch(function () { msg.textContent = "That password could not be saved. Try again shortly."; });
   });
 
-  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout", "features-signout", "connections-signout"].forEach(function (id) {
+  ["picker-signout", "empty-signout", "map-signout", "delivery-signout", "insights-signout", "features-signout", "connections-signout", "concierge-signout", "helpdesk-signout"].forEach(function (id) {
     $(id).addEventListener("click", signOut);
   });
   $("map-back").addEventListener("click", function () { stopPolling(); showPicker(); });
